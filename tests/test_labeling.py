@@ -140,3 +140,105 @@ def test_word_timings_are_served_when_saved(data):
     assert c.get(f'/api/label/{EP}.json', headers=AUTH).get_json()['has_words'] is True
     assert c.get(f'/api/label/{EP}/words.json', headers=AUTH).get_json() == {
         'start': [0, 350, 4000], 'end': [300, 800, 4400], 'word': ['This', 'episode', 'Use']}
+
+
+AD = [{'start_ms': 0, 'end_ms': 9000, 'label': 'ad'}]
+
+
+def saved(tmp):
+    return json.loads(labeling.label_path(tmp, EP).read_text())
+
+
+def put_from(c, started_from, spans=AD):
+    return c.put(f'/api/label/{EP}.json', headers={**AUTH, 'X-Skipcastify': '1'},
+                 json={'spans': spans, 'reviewed': False, 'started_from': started_from})
+
+
+def write_draft(tmp, run='claude-2026-12-22', created='2026-12-22T00:00:00+00:00', **extra):
+    path = tmp / 'labels' / 'drafts' / run / f'{EP}_labels.json'
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps({'created': created, 'spans': [{**AD[0], 'edges': ['file', 'join']}], **extra}))
+
+
+def load(c):
+    return c.get(f'/api/label/{EP}.json', headers=AUTH).get_json()
+
+
+def test_unlabeled_episode_starts_empty_with_no_draft(data):
+    c, _ = data
+    d = load(c)
+    assert d['started_from'] is None and d['draft'] is None
+
+
+def test_newest_draft_is_offered_and_recorded(data):
+    c, tmp = data
+    write_draft(tmp)
+    write_draft(tmp, run='another-run', created='2026-12-23T00:00:00+00:00')
+    assert load(c)['draft'] == {'run': 'another-run', 'spans': AD}
+    assert put_from(c, 'another-run').status_code == 200
+    assert saved(tmp)['started_from'] == load(c)['started_from'] == 'another-run'
+
+
+def test_client_that_omits_started_from_keeps_it(data):
+    """The iOS app sends only spans and reviewed."""
+    c, tmp = data
+    write_draft(tmp)
+    put_from(c, 'claude-2026-12-22')
+    assert put(c, [], reviewed=True).status_code == 200
+    assert saved(tmp)['started_from'] == 'claude-2026-12-22'
+
+
+def test_old_label_file_stays_unknown(data):
+    c, tmp = data
+    put(c, AD)
+    assert 'started_from' not in saved(tmp) and load(c)['started_from'] == 'unknown'
+
+
+def test_undoing_a_draft_load_restores_unknown(data):
+    c, tmp = data
+    write_draft(tmp)
+    put(c, AD)
+    put_from(c, 'claude-2026-12-22')
+    assert put_from(c, 'unknown').status_code == 200
+    assert saved(tmp)['started_from'] == 'unknown'
+
+
+def test_pipeline_start_names_the_run(data):
+    c, tmp = data
+    assert put_from(c, 'pipeline:2026-11-01T10:00:00').status_code == 200
+    assert saved(tmp)['started_from'] == 'pipeline:2026-11-01T10:00:00'
+
+
+@pytest.mark.parametrize('bad', ['nope', '../ground_truth', 'pipeline:', 'pipeline:1999-01-01', 5, ['x'], {}])
+def test_unknown_origin_is_rejected(data, bad):
+    c, tmp = data
+    assert put_from(c, bad).status_code == 400
+    assert not labeling.label_path(tmp, EP).exists()
+
+
+def test_stored_origin_outlives_its_draft(data):
+    c, tmp = data
+    write_draft(tmp)
+    put_from(c, 'claude-2026-12-22')
+    (tmp / 'labels' / 'drafts' / 'claude-2026-12-22' / f'{EP}_labels.json').unlink()
+    assert put_from(c, 'claude-2026-12-22').status_code == 200
+
+
+def test_audio_hash_is_copied_once(data):
+    c, tmp = data
+    sidecar = tmp / 'transcripts' / f'{EP}_transcript.sha256'
+    sidecar.write_text('aaa')
+    put(c, AD)
+    sidecar.write_text('bbb')
+    put(c, [])
+    assert saved(tmp)['audio_sha256'] == 'aaa'
+
+
+def test_draft_of_other_audio_or_broken_is_not_offered(data):
+    c, tmp = data
+    (tmp / 'transcripts' / f'{EP}_transcript.sha256').write_text('aaa')
+    write_draft(tmp, audio_sha256='bbb')
+    write_draft(tmp, run='broken', audio_sha256='aaa', spans='nope')
+    assert load(c)['draft'] is None
+    write_draft(tmp, audio_sha256='aaa')
+    assert load(c)['draft']['run'] == 'claude-2026-12-22'
