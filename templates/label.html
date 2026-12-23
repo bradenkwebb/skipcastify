@@ -29,7 +29,7 @@
   #done { display: flex; gap: 10px; align-items: center; padding: 8px 16px; flex-wrap: wrap;
           background: var(--ok-tint); border-bottom: 1px solid var(--ok-line); }
   #done b { color: var(--ok); }
-  body.locked #legend .chip[data-l], body.locked #bFill { opacity: .4; cursor: not-allowed; }
+  body.locked #legend .chip[data-l], body.locked #bFill, body.locked #bDraft { opacity: .4; cursor: not-allowed; }
   #legend { display: flex; gap: 6px; padding: 8px 16px; border-bottom: 1px solid var(--line);
             flex-wrap: wrap; align-items: center; }
   .chip { display: inline-flex; gap: 6px; align-items: center; padding: 3px 9px; border-radius: 999px;
@@ -144,6 +144,7 @@
   <span class="tools" id="tools" hidden>
     <button id="bPred" title="Toggle predictions (p)">Predictions</button>
     <button id="bFill" title="Replace labels with the pipeline's cuts (P)">Start from cuts</button>
+    <button id="bDraft" title="Replace labels with the machine-written draft (D)">Start from draft</button>
     <button id="bRev" title="Mark the whole episode fully labeled, so unlabeled lines count as content (R)">Reviewed</button>
     <button id="bHelp" title="Keyboard shortcuts (?)">Keys</button>
     <span id="save" class="muted"></span>
@@ -203,6 +204,7 @@
     <tr><td><kbd>z</kbd> or Adjust edges</td><td>drag a span's edges word by word</td><td></td><td></td></tr>
     <tr><td><kbd>b</kbd></td><td>back to the episode list</td><td><kbd>Enter</kbd></td><td>next unreviewed episode (once reviewed)</td></tr>
     <tr><td><kbd>R</kbd></td><td>mark the whole episode reviewed (locks edits)</td><td><kbd>P</kbd></td><td>start from the pipeline's cuts</td></tr>
+    <tr><td><kbd>D</kbd></td><td>start from the machine-written draft</td><td></td><td></td></tr>
   </table>
   <h3>Listen (raw audio, off until you press play)</h3>
   <table>
@@ -362,6 +364,7 @@ async function picker() {
 let S = [], spans = [], predCut = [], reviewed = false, dur = 1;
 let cur = 0, anchor = 0, rowEls = [];
 let undo = [], redo = [], lastNudged = null;
+let startedFrom = null, draft = null, predictedAt = null;
 let audio = null, playEnd = null;
 let showPred = store('label.pred') !== '0';
 
@@ -417,11 +420,11 @@ function intersect(x, y) {
 let SPOKEN = [];  // transcribed time; Whisper gaps can't be cut, so they don't score
 function ofLabel(...ls) { return intersect(union(spans.filter(s => ls.includes(s.label)).map(s => [s.start_ms, s.end_ms])), SPOKEN); }
 
-function snapshot() { undo.push(JSON.stringify({spans, reviewed})); if (undo.length > 300) undo.shift(); redo = []; }
+function snapshot() { undo.push(JSON.stringify({spans, reviewed, startedFrom})); if (undo.length > 300) undo.shift(); redo = []; }
 function restore(from, to) {
   if (!from.length) return toast('Nothing to ' + (from === undo ? 'undo' : 'redo'));
-  to.push(JSON.stringify({spans, reviewed}));
-  ({spans, reviewed} = JSON.parse(from.pop()));
+  to.push(JSON.stringify({spans, reviewed, startedFrom}));
+  ({spans, reviewed, startedFrom} = JSON.parse(from.pop()));
   lastNudged = null; changed();
 }
 
@@ -561,7 +564,7 @@ async function save() {
   try {
     const r = await fetch(`/api/label/${encodeURIComponent(EP)}.json`, {
       method: 'PUT', headers: {'Content-Type': 'application/json', 'X-Skipcastify': '1'},
-      body: JSON.stringify({spans, reviewed})});
+      body: JSON.stringify({spans, reviewed, started_from: startedFrom})});
     if (!r.ok) throw new Error((await r.json().catch(() => ({}))).error || r.status);
     dirty = false; $('save').textContent = 'saved';
   } catch (e) { $('save').textContent = 'save failed'; toast('Save failed: ' + e.message); }
@@ -780,9 +783,17 @@ function prefill() {
   if (!PRED_N) return toast('No pipeline cuts for this episode');
   if (spans.length && !confirm('Replace your labels with the pipeline\'s cuts? (undo with u)')) return;
   snapshot();
-  spans = [];
+  spans = []; startedFrom = `pipeline:${predictedAt}`;
   S.forEach((r, i) => { if (predCut[i]) setRange(r.start, r.end, 'ad'); });
   changed();
+}
+function loadDraft() {
+  if (locked()) return;
+  if (!draft) return toast('No draft for this episode');
+  if (spans.length && !confirm('Replace your labels with the draft? (undo with u)')) return;
+  snapshot();
+  spans = draft.spans.map(s => ({...s})); startedFrom = draft.run;
+  tidySpans(); changed();
 }
 function setPred(v) {
   showPred = v; store('label.pred', v ? '1' : '0');
@@ -813,7 +824,7 @@ async function editor() {
   FEED = d.feed;
   if (d.cut_labels) CUT = d.cut_labels;
   S = d.segments; spans = d.spans; reviewed = d.reviewed; HAS_AUDIO = d.has_audio; HAS_WORDS = !!d.has_words;
-  PRED_N = d.predictions.length;
+  PRED_N = d.predictions.length; predictedAt = d.predicted_at; draft = d.draft; startedFrom = d.started_from;
   dur = Math.max(1, ...S.map(r => r.end));
   SPOKEN = union(S.map(r => [r.start, r.end]));
   // The pipeline cuts every whole line a predicted span touches.
@@ -823,7 +834,7 @@ async function editor() {
     + `<span class="chip" style="cursor:default"><i style="background:var(--cut)"></i>pipeline cut</span>`
     + (HAS_AUDIO ? '' : '<span class="muted" style="font-size:12px">no raw audio</span>')
     + '<span id="stats"></span>';
-  $('bFill').disabled = !PRED_N;
+  $('bFill').disabled = !PRED_N; $('bDraft').disabled = !draft;
   render(); setPred(showPred); changed(); padRows(); centerCur();
   loaded = true; $('save').textContent = d.spans.length || d.reviewed ? 'saved' : '';
   if (tidySpans()) { changed(); toast('Cleaned up leftover label slivers between lines'); }
@@ -878,6 +889,7 @@ function bindEditor() {
   $('legend').addEventListener('click', e => { const c = e.target.closest('.chip[data-l]'); if (c) applyLabel(c.dataset.l || null); });
   $('bPred').onclick = () => setPred(!showPred);
   $('bFill').onclick = prefill;
+  $('bDraft').onclick = loadDraft;
   for (const id of ['back', 'doneNext'])
     $(id).addEventListener('click', e => { e.preventDefault(); go($(id).href); });
   $('bRev').onclick = () => { snapshot(); reviewed = !reviewed; changed(); };
@@ -952,6 +964,7 @@ function bindEditor() {
     else if (k === 'u') restore(undo, redo);
     else if (k === 'p') setPred(!showPred);
     else if (k === 'P') prefill();
+    else if (k === 'D') loadDraft();
     else if (k === 'R') { snapshot(); reviewed = !reviewed; changed(); toast(reviewed ? 'Marked reviewed' : 'Unmarked'); }
     else if (k === '/') { $('find').style.display = 'inline-block'; $('find').focus(); $('find').select(); }
     else if (k === 'n') nextMatch(1);
