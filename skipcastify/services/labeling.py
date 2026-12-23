@@ -2,6 +2,7 @@
 pipeline cuts, and save hand-labeled spans to data/labels/ground_truth/."""
 
 import json
+import logging
 import os
 import re
 import xml.etree.ElementTree as ET
@@ -12,8 +13,12 @@ from pathlib import Path
 from skipcastify.services import cut_policy, episode_files
 from skipcastify.services.analytics import load_events
 
+logger = logging.getLogger(__name__)
+
 LABELS = ("ad", "self_promo", "intro_outro")
 FORMAT_VERSION = 2
+KEEP = object()
+UNKNOWN = "unknown"
 _NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*$")
 
 
@@ -23,6 +28,12 @@ def _transcripts_dir(data_dir) -> Path:
 
 def label_path(data_dir, name: str) -> Path:
     return Path(data_dir) / "labels" / "ground_truth" / f"{name}_labels.json"
+
+
+def _draft_paths(data_dir, name: str) -> dict[str, Path]:
+    """Machine-written drafts of one episode, keyed by the run that wrote them."""
+    drafts = Path(data_dir) / "labels" / "drafts"
+    return {p.parent.name: p for p in drafts.glob(f"*/{name}_labels.json")}
 
 
 def valid_name(name: str) -> bool:
@@ -151,6 +162,31 @@ def list_episodes(data_dir) -> list[dict]:
     return out
 
 
+def _audio_sha256(data_dir, name: str) -> str | None:
+    """Hash of the audio the transcript was built from, as saved at transcription."""
+    try:
+        return (_transcripts_dir(data_dir) / f"{name}_transcript.sha256").read_text().strip() or None
+    except OSError:
+        return None
+
+
+def latest_draft(data_dir, name: str) -> dict | None:
+    """Newest draft timed to the current audio, as {run, spans}."""
+    audio, found = _audio_sha256(data_dir, name), []
+    for run, path in _draft_paths(data_dir, name).items():
+        try:
+            doc = json.loads(path.read_text(encoding="utf-8"))
+            if audio and doc.get("audio_sha256") != audio:
+                continue
+            found.append((doc["created"], run, clean_spans(doc["spans"])))
+        except (OSError, ValueError, KeyError, AttributeError):
+            logger.warning("Skipping unreadable draft %s", path)
+    if not found:
+        return None
+    _, run, spans = max(found, key=lambda d: d[:2])
+    return {"run": run, "spans": spans}
+
+
 def load_episode(data_dir, name: str) -> dict:
     with open(_transcripts_dir(data_dir) / f"{name}_transcript.json", encoding="utf-8") as f:
         segments = [{"start": s["start"], "end": s["end"], "text": s["text"]} for s in json.load(f)]
@@ -169,6 +205,9 @@ def load_episode(data_dir, name: str) -> dict:
         "has_audio": raw_audio_path(data_dir, name, completes) is not None,
         "has_words": _words_path(data_dir, name).is_file(),
         "cut_labels": sorted(cut_policy.cut_labels(feed_for(data_dir, name, completes))),
+        "draft": latest_draft(data_dir, name),
+        # Null means started empty.
+        "started_from": labels.get("started_from", UNKNOWN) if label_path(data_dir, name).exists() else None,
     }
 
 
@@ -202,12 +241,32 @@ def clean_spans(spans) -> list[dict]:
     return sorted(out, key=lambda s: s["start_ms"])
 
 
-def save_labels(data_dir, name: str, spans, reviewed: bool) -> dict:
+def _check_started_from(data_dir, name: str, value, stored: dict) -> None:
+    """Allow null, unknown, the stored value, one of the episode's drafts, or one of its pipeline runs."""
+    if value in (None, UNKNOWN) or ("started_from" in stored and value == stored["started_from"]):
+        return
+    runs = {f"pipeline:{ev.get('ts')}" for ev in load_events(data_dir)
+            if ev.get("event") == "episode_complete" and ev.get("episode_name") == name}
+    if not isinstance(value, str) or value not in runs | _draft_paths(data_dir, name).keys():
+        raise ValueError(f"unknown started_from: {value!r}")
+
+
+def save_labels(data_dir, name: str, spans, reviewed: bool, started_from=KEEP) -> dict:
+    """Write an episode's labels. KEEP leaves the stored `started_from` as it is."""
+    stored = _read_labels(data_dir, name) or {}
+    if started_from is KEEP:
+        origin = {"started_from": stored["started_from"]} if "started_from" in stored else {}
+    else:
+        _check_started_from(data_dir, name, started_from, stored)
+        origin = {"started_from": started_from}
+    audio = stored.get("audio_sha256") or _audio_sha256(data_dir, name)
     doc = {
         "episode_name": name,
         "version": FORMAT_VERSION,
         "reviewed": bool(reviewed),
         "updated": datetime.now(UTC).isoformat(timespec="seconds"),
+        **origin,
+        **({"audio_sha256": audio} if audio else {}),
         "spans": clean_spans(spans),
     }
     path = label_path(data_dir, name)
