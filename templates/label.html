@@ -149,6 +149,7 @@
     <button id="bFill" title="Replace labels with the pipeline's cuts (P)">Start from cuts</button>
     <button id="bDraft" title="Replace labels with the machine-written draft (D)">Start from draft</button>
     <button id="bRev" title="Mark the whole episode fully labeled, so unlabeled lines count as content (R)">Reviewed</button>
+    <button id="bUndo" title="Undo the last change (u)" disabled>Undo</button>
     <button id="bHelp" title="Keyboard shortcuts (?)">Keys</button>
     <span id="save" class="muted"></span>
   </span>
@@ -550,6 +551,7 @@ function changed() {
     : `should cut <b>${fmt(adMs)}</b> · ${cutTxt}` + (PRED_N ? ` · <span style="color:var(--ad)">missed <b>${fmt(missed)}</b></span>`
       + ` · <span style="color:var(--warn)">wrongly cut <b>${fmt(over)}</b></span>` : '');
   showOrigin();
+  $('bUndo').disabled = !undo.length;
   $('bRev').classList.toggle('on', reviewed);
   document.body.classList.toggle('locked', reviewed);
   if ($('done').hidden === reviewed) { $('done').hidden = !reviewed; if (reviewed) findNext(); padRows(); centerCur(); }
@@ -794,7 +796,7 @@ function nextMatch(d) {
 function prefill() {
   if (locked()) return;
   if (!PRED_N) return toast('No pipeline cuts for this episode');
-  if (spans.length && !confirm('Replace your labels with the pipeline\'s cuts? (undo with u)')) return;
+  if (spans.length && !confirm('Replace your labels with the pipeline\'s cuts? (Undo brings them back.)')) return;
   snapshot();
   spans = []; startedFrom = `pipeline:${predictedAt}`;
   S.forEach((r, i) => { if (predCut[i]) setRange(r.start, r.end, 'ad'); });
@@ -803,7 +805,7 @@ function prefill() {
 function loadDraft() {
   if (locked()) return;
   if (!draft) return toast('No draft for this episode');
-  if (spans.length && !confirm('Replace your labels with the draft? (undo with u)')) return;
+  if (spans.length && !confirm('Replace your labels with the draft? (Undo brings them back.)')) return;
   snapshot();
   spans = draft.spans.map(s => ({...s})); startedFrom = draft.run;
   tidySpans(); changed();
@@ -907,6 +909,7 @@ function bindEditor() {
   for (const id of ['back', 'doneNext'])
     $(id).addEventListener('click', e => { e.preventDefault(); go($(id).href); });
   $('bRev').onclick = () => { snapshot(); reviewed = !reviewed; changed(); };
+  $('bUndo').onclick = e => { e.currentTarget.blur(); restore(undo, redo); };
   $('bHelp').onclick = () => $('help').classList.add('show');
   // blur, or a later space keypress would also "click" the focused button
   $('pPlay').onclick = e => { e.currentTarget.blur(); togglePlay(); };
