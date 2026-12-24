@@ -109,7 +109,7 @@ public struct SavedLabels: Decodable, Sendable {
 
 /// The labels being edited, with the web labeler's rules: applying a label to lines also
 /// takes the silent gaps around them, overlapping spans are split, same-label neighbours
-/// with only silence between them merge, and spans covering no line are dropped.
+/// with only silence between them merge, and slivers covering no line are dropped.
 public struct LabelEditor: Sendable, Equatable {
     public static let labels = ["ad", "self_promo", "intro_outro"]
 
@@ -208,10 +208,10 @@ public struct LabelEditor: Sendable, Equatable {
         !lines.contains { $0.start < b && $0.end > a }
     }
 
-    /// Drops spans covering no line's midpoint: invisible slivers left between lines.
+    /// Drops slivers under 1s that cover no line's midpoint. The web labeler's tidySpans does the same.
     static func tidy(_ spans: [LabelSpan], lines: [LabelLine]) -> [LabelSpan] {
         merge(spans.filter { s in
-            lines.contains { l in
+            s.endMs - s.startMs >= 1000 || lines.contains { l in
                 let mid = Double(l.start + l.end) / 2
                 return mid > Double(s.startMs) && mid < Double(s.endMs)
             }

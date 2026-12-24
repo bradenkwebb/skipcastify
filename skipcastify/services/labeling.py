@@ -17,6 +17,7 @@ logger = logging.getLogger(__name__)
 
 LABELS = ("ad", "self_promo", "intro_outro")
 FORMAT_VERSION = 2
+MIN_BLANK_MS = 5000
 KEEP = object()
 UNKNOWN = "unknown"
 _NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*$")
@@ -187,16 +188,34 @@ def latest_draft(data_dir, name: str) -> dict | None:
     return {"run": run, "spans": spans}
 
 
+def _fill_blanks(segments: list[dict], end_ms: int) -> list[dict]:
+    """Add a placeholder line for each long stretch without a transcript, so it can be labeled."""
+    out, at = [], 0
+    for s in [*segments, None]:
+        start = s["start"] if s else end_ms
+        if start - at >= MIN_BLANK_MS:
+            out.append({"start": at, "end": start, "blank": True,
+                        "text": f"[no transcript for {round((start - at) / 1000)}s]"})
+        if s:
+            out.append(s)
+            at = max(at, s["end"])
+    return out
+
+
 def load_episode(data_dir, name: str) -> dict:
     with open(_transcripts_dir(data_dir) / f"{name}_transcript.json", encoding="utf-8") as f:
         segments = [{"start": s["start"], "end": s["end"], "text": s["text"]} for s in json.load(f)]
-    completes = _latest_completes(data_dir)
+    events = load_events(data_dir)
+    completes = _latest(events, "episode_complete")
     ev = completes.get(name)
-    labels = _read_labels(data_dir, name) or {}
+    labels, draft = _read_labels(data_dir, name) or {}, latest_draft(data_dir, name)
+    duration_s = (_latest(events, "episode_start").get(name) or {}).get("raw_duration_s") or 0
+    spans = labels.get("spans", []) + (draft["spans"] if draft else [])
+    end_ms = max([round(duration_s * 1000), *(s["end_ms"] for s in spans)])
     return {
         "name": name,
         "feed": feed_for(data_dir, name, completes),
-        "segments": segments,
+        "segments": _fill_blanks(segments, end_ms),
         "predictions": [{"start_ms": s["start_ms"], "end_ms": s["end_ms"], "label": s.get("label", "")}
                         for s in (ev or {}).get("spans", [])],
         "predicted_at": (ev or {}).get("ts"),
@@ -205,7 +224,7 @@ def load_episode(data_dir, name: str) -> dict:
         "has_audio": raw_audio_path(data_dir, name, completes) is not None,
         "has_words": _words_path(data_dir, name).is_file(),
         "cut_labels": sorted(cut_policy.cut_labels(feed_for(data_dir, name, completes))),
-        "draft": latest_draft(data_dir, name),
+        "draft": draft,
         # Null means started empty.
         "started_from": labels.get("started_from", UNKNOWN) if label_path(data_dir, name).exists() else None,
     }

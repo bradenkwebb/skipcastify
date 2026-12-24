@@ -41,6 +41,12 @@ struct LabelEditorTests {
         #expect(e.spans.isEmpty)
     }
 
+    @Test func longerSpansSurviveWithoutALineMidpoint() {
+        let long = [LabelLine(start: 0, end: 14000, text: "a"), LabelLine(start: 60000, end: 61000, text: "b")]
+        let spans = [LabelSpan(startMs: 0, endMs: 6000, label: "ad"), LabelSpan(startMs: 20000, endMs: 50000, label: "ad")]
+        #expect(LabelEditor(lines: long, spans: spans).spans == spans)
+    }
+
     @Test func adoptingPredictionsMapsLLMLabels() {
         var e = LabelEditor(lines: lines, spans: [])
         e.adopt([LabelSpan(startMs: 0, endMs: 1000, label: "ADVERTISEMENT"),
