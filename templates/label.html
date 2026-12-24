@@ -35,6 +35,8 @@
   .chip { display: inline-flex; gap: 6px; align-items: center; padding: 3px 9px; border-radius: 999px;
           border: 1px solid var(--line); background: var(--panel); cursor: pointer; font-size: 13px; user-select: none; }
   .chip i { width: 10px; height: 10px; border-radius: 3px; display: inline-block; }
+  #origin { font-size: 12px; overflow-wrap: anywhere; }
+  #origin.draft { color: var(--accent); }
   #stats { margin-left: auto; font-size: 13px; font-variant-numeric: tabular-nums; }
   #stats b { font-weight: 600; }
   #save { font-size: 12px; min-width: 70px; text-align: right; }
@@ -547,11 +549,21 @@ function changed() {
   $('stats').innerHTML = !spans.length && !reviewed ? `${cutTxt} · <span class="muted">not labeled yet</span>`
     : `should cut <b>${fmt(adMs)}</b> · ${cutTxt}` + (PRED_N ? ` · <span style="color:var(--ad)">missed <b>${fmt(missed)}</b></span>`
       + ` · <span style="color:var(--warn)">wrongly cut <b>${fmt(over)}</b></span>` : '');
+  showOrigin();
   $('bRev').classList.toggle('on', reviewed);
   document.body.classList.toggle('locked', reviewed);
   if ($('done').hidden === reviewed) { $('done').hidden = !reviewed; if (reviewed) findNext(); padRows(); centerCur(); }
   paintSel();
   queueSave();
+}
+
+// What the labels on screen started as, before any edits.
+function showOrigin() {
+  const empty = !spans.length && !reviewed && !startedFrom, isDraft = startedFrom && startedFrom !== 'unknown' && !startedFrom.startsWith('pipeline:');
+  $('origin').textContent = empty ? (draft ? `Draft available: ${draft.run}` : '')
+    : 'Started from: ' + (!startedFrom ? 'empty page' : isDraft ? `draft ${startedFrom}`
+      : startedFrom === 'unknown' ? 'not recorded' : "pipeline's cuts");
+  $('origin').classList.toggle('draft', !empty && !!isDraft);
 }
 
 let saveTimer, dirty = false, loaded = false;
@@ -835,7 +847,7 @@ async function editor() {
     + `<span class="chip" data-l=""><i style="background:transparent;border:1px solid var(--line)"></i>Content <kbd>0</kbd></span>`
     + `<span class="chip" style="cursor:default"><i style="background:var(--cut)"></i>pipeline cut</span>`
     + (HAS_AUDIO ? '' : '<span class="muted" style="font-size:12px">no raw audio</span>')
-    + '<span id="stats"></span>';
+    + '<span id="origin" class="muted" title="What these labels started as"></span><span id="stats"></span>';
   $('bFill').disabled = !PRED_N; $('bDraft').disabled = !draft;
   render(); setPred(showPred); changed(); padRows(); centerCur();
   loaded = true; $('save').textContent = d.spans.length || d.reviewed ? 'saved' : '';
