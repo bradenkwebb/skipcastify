@@ -17,8 +17,8 @@ os.environ.update({
     'DATA_DIR': '',
 })
 
-import server as server_module  # noqa: E402
-from skipcastify.services.publish_manifest import PublishManifest  # noqa: E402
+import server as server_module
+from skipcastify.services.publish_manifest import PublishManifest
 
 SECRET = "path-secret-value-abcdef123456"
 AUTH = {'Authorization': 'Basic dGVzdHVzZXI6dGVzdHBhc3M='}       # testuser:testpass
