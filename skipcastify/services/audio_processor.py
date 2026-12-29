@@ -8,17 +8,9 @@ import numpy as np
 from faster_whisper import WhisperModel, decode_audio
 from pydub import AudioSegment
 
-from skipcastify.models.ad_span import AdSpan
 from skipcastify.models.content import ContentType
-from skipcastify.services import (
-    cut_policy,
-    llm_utils,
-    metrics,
-    section_processor,
-    span_postprocess,
-)
-from skipcastify.services.llm_monitor import get_monitor
-from skipcastify.services.segment_classifier import ClassifiedSegment, SegmentClassifier
+from skipcastify.services import detectors, metrics
+from skipcastify.services.segment_classifier import SegmentClassifier
 from skipcastify.services.state_manager import StateManager, uncut_marker
 from skipcastify.services.transcript_cache import TranscriptCache
 from skipcastify.utils.thermal import wait_for_cool_cpu
@@ -70,21 +62,6 @@ class Segment:
     end: int    # milliseconds
     text: str
     words: list | None = None  # [[start_ms, end_ms, word], ...] when Whisper gave them
-
-DEFAULT_PROMPT_PATH = os.path.join(os.path.dirname(__file__), '..', 'llm_prompts', 'identify_ads_prompt.txt')
-
-
-def _classify_against_spans(segments: list, spans: list[dict]) -> list[ClassifiedSegment]:
-    ad_spans = [AdSpan.from_dict(span) for span in spans]
-    classified = []
-    for seg in segments:
-        hit = next((s for s in ad_spans if s.overlaps(seg.start, seg.end)), None)
-        classified.append(ClassifiedSegment(
-            start=seg.start, end=seg.end, text=seg.text,
-            content_type=hit.content_type() if hit else ContentType.CONTENT,
-            confidence=0.9))
-    return classified
-
 
 class AudioProcessor:
     def __init__(self, data_dir: str) -> None:
@@ -223,38 +200,17 @@ class AudioProcessor:
     def cut_and_stitch_audio(
         self, 
         audio: AudioSegment, 
-        aggregated_segments: list
+        ranges: list[tuple[int, int]]
     ) -> AudioSegment:
         """
-        Remove only the ad segments, keeping the rest of the audio intact.
+        Remove the given (start_ms, end_ms) ranges and keep everything else.
 
-        Excises the time ranges classified as ads and preserves everything else
-        byte-for-byte — content speech, intro/outro music, musical interludes and
-        intentional pauses all survive. (The previous approach rebuilt the
-        episode from speech segments, which silently dropped every non-speech
-        gap: intro themes, the ear-training podcast's musical examples, the
-        meditative silences, etc.)
-
-        Args:
-            audio: The full AudioSegment to process
-            aggregated_segments: List of AggregatedSegment objects with classifications
-
-        Returns:
-            New AudioSegment equal to the original minus the ad ranges.
+        Speech, music, silence and pauses outside the ranges survive untouched.
         """
-        if not aggregated_segments:
-            logger.warning("No aggregated segments provided, returning original audio")
-            return audio
-
         total_ms = len(audio)
-        AD_TYPES = {ContentType.ADVERTISEMENT, ContentType.SPONSOR}
-        ad_ranges = [
-            (max(0, agg_seg.start), min(total_ms, agg_seg.end))
-            for agg_seg in aggregated_segments
-            if agg_seg.content_type in AD_TYPES and agg_seg.end > agg_seg.start
-        ]
+        ad_ranges = [(max(0, start), min(total_ms, end)) for start, end in ranges if end > start]
         if not ad_ranges:
-            logger.info("No ad segments found, keeping original audio unchanged")
+            logger.info("Nothing to cut, keeping original audio unchanged")
             return audio
 
         # Merge overlapping / adjacent ad ranges.
@@ -344,59 +300,14 @@ class AudioProcessor:
                 # dynamically-inserted ads).
                 cache.save_transcript(episode_name, segments, source_path=episode_file_path)
 
-            # Stage 1: section-level LLM span identification
-            logger.info("Running stage-1 LLM span identification...")
-            llm_answered = True
-            try:
-                stage1_spans = self._run_section_llm(segments, transcripts_dir, episode_name=episode_name, feed_slug=feed_slug)
-            except Exception as e:
-                logger.warning(f"Stage-1 LLM failed: {e}. Falling back to heuristic classification.")
-                stage1_spans = []
-                llm_answered = False
+            detection = detectors.detect(detectors.Episode(
+                name=episode_name, segments=segments, audio_path=episode_file_path,
+                transcripts_dir=transcripts_dir, feed_slug=feed_slug))
+            aggregated_segments = SegmentClassifier().aggregate_segments(
+                detectors.classify_against_spans(segments, detection.spans))
 
-            # Per-feed policy decides which labels go, before merging so a kept spot isn't swallowed.
-            stage1_spans, kept_spans = cut_policy.split(stage1_spans, feed_slug)
-
-            # Stage 1b: code-level post-processing
-            if stage1_spans:
-                stage1_spans = span_postprocess.postprocess_spans(stage1_spans, segments)
-
-            # Stage 2 (optional): LLM boundary refinement
-            if os.environ.get("TWO_STAGE_LLM", "false").lower() == "true" and stage1_spans:
-                logger.info("Running stage-2 LLM boundary refinement...")
-                sections = section_processor.make_sections_from_segments(segments)
-                try:
-                    stage1_spans = self._run_refinement_llm(stage1_spans, sections, transcripts_dir, episode_name, feed_slug)
-                except Exception as e:
-                    logger.warning(f"Stage-2 refinement failed: {e}")
-
-            llm_ad_spans = stage1_spans
-
-            # Mark segments based on LLM results or heuristic fallback
-            classifier = SegmentClassifier()
-            if llm_answered:
-                logger.info(f"LLM identified {len(llm_ad_spans)} ad spans. Marking overlapping segments...")
-                classified_segments = _classify_against_spans(segments, llm_ad_spans)
-            elif "ad" in cut_policy.cut_labels(feed_slug):
-                logger.info("Using heuristic classifier as fallback...")
-                classified_segments = classifier.classify_segments(segments)
-            else:
-                # The heuristic only finds ads, and this feed keeps them.
-                logger.info(f"LLM failed and {feed_slug} keeps ads; cutting nothing")
-                classified_segments = _classify_against_spans(segments, [])
-
-            logger.info("Aggregating segments...")
-            aggregated_segments = classifier.aggregate_segments(classified_segments)
-            
-            segment_counts = {}
-            for agg_seg in aggregated_segments:
-                content_type = agg_seg.content_type.value
-                segment_counts[content_type] = segment_counts.get(content_type, 0) + 1
-            
-            logger.info(f"Segment breakdown: {segment_counts}")
-            
             logger.info("Cutting and stitching audio...")
-            processed_audio = self.cut_and_stitch_audio(audio, aggregated_segments)
+            processed_audio = self.cut_and_stitch_audio(audio, detection.cuts)
             
             episode_filename = os.path.basename(episode_file_path)
             podcast_slug = os.path.basename(os.path.dirname(episode_file_path))
@@ -430,11 +341,12 @@ class AudioProcessor:
                 processed_duration_s=round(processed_s, 1),
                 ads_removed_s=round(ads_removed_s, 1),
                 ads_pct=round((ads_removed_s / original_s * 100) if original_s > 0 else 0, 2),
-                span_count=len(llm_ad_spans),
+                detector=detection.detector,
+                span_count=len(detection.spans),
                 spans=[{"start_ms": s["start_ms"], "end_ms": s["end_ms"], "label": s["label"]}
-                       for s in llm_ad_spans],
+                       for s in detection.spans],
                 kept_spans=[{"start_ms": s["start_ms"], "end_ms": s["end_ms"], "label": s["label"]}
-                            for s in kept_spans],
+                            for s in detection.kept],
             )
 
             # Save classification results for debugging
@@ -521,249 +433,6 @@ class AudioProcessor:
             logger.warning(f"Failed to save preview transcript: {e}")
 
 
-    def _run_section_llm(self, segments: list[Segment], transcripts_dir: str, episode_name: str, feed_slug: str = "",
-                         prompt_path: str | None = None) -> list[dict]:
-        """Run the section-level LLM on suspicious sections and return ad spans.
-
-        Returns a list of dicts with keys: start_ms, end_ms, label, rationale.
-        prompt_path overrides the production prompt (used by scripts/eval_ads.py).
-        """
-        prompt_path = os.path.normpath(prompt_path or DEFAULT_PROMPT_PATH)
-
-        try:
-            with open(prompt_path, encoding='utf-8') as f:
-                prompt_template = f.read()
-        except Exception as e:
-            logger.error(f"Failed to read prompt template: {e}")
-            raise
-
-        sections = section_processor.make_sections_from_segments(segments)
-        all_spans = []
-        sections_answered = 0
-        last_error = None
-        
-        # Start monitoring for this episode
-        monitor = get_monitor()
-        monitor.start_episode(episode_name)
-
-        for section_idx, sec in enumerate(sections):
-            section_text = section_processor.section_to_prompt_text(sec)
-            full_prompt = prompt_template + "\n\nTRANSCRIPT:\n" + section_text
-
-            # Time the LLM call
-            call_start = time.time()
-            parsed = []
-            success = False
-            error_msg = None
-            llm_resp = None
-
-            try:
-                llm_resp = llm_utils.call_llm(full_prompt)
-                call_duration = time.time() - call_start
-
-                # Save raw response for debugging
-                try:
-                    debug_response_path = os.path.join(transcripts_dir, f"{episode_name}_section_{section_idx}_response.txt")
-                    with open(debug_response_path, 'w', encoding='utf-8') as f:
-                        f.write(f"Raw LLM Response for section {section_idx} [{sec.start_ms}ms-{sec.end_ms}ms]:\n")
-                        f.write("="*100 + "\n")
-                        f.write(llm_resp.text)
-                        f.write("\n" + "="*100 + "\n")
-                    logger.debug(f"Saved raw LLM response to: {debug_response_path}")
-                except Exception as debug_e:
-                    logger.debug(f"Failed to save debug response: {debug_e}")
-
-                try:
-                    parsed = llm_utils.parse_json_array_from_text(llm_resp.text)
-                    success = True
-                except Exception as e:
-                    error_msg = str(e)
-                    logger.warning(f"Failed to parse LLM response for section {sec.start_ms}-{sec.end_ms}: {e}")
-                    logger.debug(f"Raw response was: {llm_resp.text[:500]}...")
-            except Exception as e:
-                call_duration = time.time() - call_start
-                error_msg = str(e)
-                logger.warning(f"LLM call failed for section {sec.start_ms}-{sec.end_ms}: {e}")
-
-            if success:
-                sections_answered += 1
-            elif error_msg:
-                last_error = error_msg
-
-            # Record metrics
-            monitor.record_call(
-                section_index=section_idx,
-                section_start_ms=sec.start_ms,
-                section_end_ms=sec.end_ms,
-                duration_sec=call_duration,
-                success=success,
-                spans_returned=len(parsed) if success else 0,
-                error_msg=error_msg
-            )
-            metrics.log_event(
-                "llm_section",
-                feed_slug=feed_slug,
-                episode_name=episode_name,
-                section_idx=section_idx,
-                duration_s=round(call_duration, 2),
-                prompt_tokens=llm_resp.prompt_tokens if llm_resp else 0,
-                completion_tokens=llm_resp.completion_tokens if llm_resp else 0,
-                cached_tokens=llm_resp.cached_tokens if llm_resp else 0,
-                cost_usd=round(llm_resp.cost_usd, 6) if llm_resp else 0.0,
-                model=llm_resp.model if llm_resp else "",
-                system_fingerprint=llm_resp.system_fingerprint if llm_resp else "",
-                spans_found=len(parsed) if success else 0,
-            )
-
-            all_spans.extend(span.to_dict() for span in AdSpan.parse_many(
-                parsed, bounds=(sec.start_ms, sec.end_ms),
-                context=f"section {sec.start_ms}-{sec.end_ms}"))
-
-        logger.info(f"LLM identified {len(all_spans)} ad spans across sections")
-
-        # Save and print monitoring summary
-        monitor.save_episode_profile()
-        monitor.print_episode_summary()
-
-        if sections and sections_answered == 0:
-            # Returning [] when nothing answered is indistinguishable from
-            # "this episode has no ads", so fail loudly instead.
-            raise RuntimeError(
-                f"all {len(sections)} LLM section calls failed for {episode_name}"
-                + (f" (last error: {last_error})" if last_error else "")
-            )
-
-        return all_spans
-
-    def _annotate_section_with_spans(self, section, spans: list[dict]) -> str:
-        """Build a section transcript annotated with <<SPAN_START>>/<<SPAN_END>> markers."""
-        import re as _re
-
-        sorted_spans = sorted(spans, key=lambda s: s["start_ms"])
-        open_ids: set[int] = set()
-        lines = []
-
-        for line in section.text_lines:
-            m = _re.match(r'\[(\d+)\s*-\s*(\d+)\]', line)
-            if not m:
-                lines.append(line)
-                continue
-            seg_start = int(m.group(1))
-
-            # Close spans that have ended before this segment starts
-            for i, span in enumerate(sorted_spans):
-                if i in open_ids and seg_start >= span["end_ms"]:
-                    lines.append(f"<<SPAN_END {i}>>")
-                    open_ids.discard(i)
-
-            # Open spans that start at or before this segment
-            for i, span in enumerate(sorted_spans):
-                if i not in open_ids and span["start_ms"] <= seg_start < span["end_ms"]:
-                    lines.append(f"<<SPAN_START id={i} start_ms={span['start_ms']} end_ms={span['end_ms']}>>")
-                    open_ids.add(i)
-
-            lines.append(line)
-
-        for i in sorted(open_ids):
-            lines.append(f"<<SPAN_END {i}>>")
-
-        return "\n".join(lines)
-
-    def _run_refinement_llm(
-        self,
-        spans: list[dict],
-        sections,
-        transcripts_dir: str,
-        episode_name: str,
-        feed_slug: str = "",
-    ) -> list[dict]:
-        """Stage-2: refine span boundaries with a focused LLM call per section.
-
-        For each section that has identified spans, builds an annotated transcript
-        and asks the LLM to expand boundaries or merge adjacent spans.
-        Returns the full (possibly adjusted) span list.
-        """
-        prompt_path = os.path.normpath(os.path.join(
-            os.path.dirname(__file__), "..", "llm_prompts", "refine_spans_prompt.txt"
-        ))
-        try:
-            with open(prompt_path, encoding="utf-8") as f:
-                prompt_template = f.read()
-        except Exception as e:
-            logger.error("Failed to read refinement prompt: %s", e)
-            return spans
-
-        refined = list(spans)
-
-        for sec in sections:
-            sec_spans = [s for s in refined if s["start_ms"] < sec.end_ms and s["end_ms"] > sec.start_ms]
-            if not sec_spans:
-                continue
-
-            annotated = self._annotate_section_with_spans(sec, sec_spans)
-            full_prompt = (
-                prompt_template
-                + f"Annotated transcript (section {sec.start_ms}ms–{sec.end_ms}ms):\n{annotated}"
-                + f"\n\nCurrent spans:\n{json.dumps(sec_spans, indent=2)}"
-            )
-
-            try:
-                resp = llm_utils.call_llm(full_prompt)
-                metrics.log_event(
-                    "llm_refinement",
-                    feed_slug=feed_slug,
-                    episode_name=episode_name,
-                    section_start_ms=sec.start_ms,
-                    prompt_tokens=resp.prompt_tokens,
-                    completion_tokens=resp.completion_tokens,
-                    cost_usd=round(resp.cost_usd, 6),
-                    model=resp.model,
-                    system_fingerprint=resp.system_fingerprint,
-                )
-
-                debug_path = os.path.join(transcripts_dir, f"{episode_name}_refine_{sec.start_ms}.txt")
-                try:
-                    with open(debug_path, "w", encoding="utf-8") as f:
-                        f.write(resp.text)
-                except Exception:
-                    pass
-
-                new_spans = llm_utils.parse_json_array_from_text(resp.text)
-                valid = [span.to_dict() for span in AdSpan.parse_many(
-                    new_spans, bounds=(sec.start_ms, sec.end_ms),
-                    context=f"refinement of section {sec.start_ms}-{sec.end_ms}")]
-
-                if valid:
-                    # Replace spans in this section with the refined set
-                    refined = [s for s in refined if not (s["start_ms"] < sec.end_ms and s["end_ms"] > sec.start_ms)]
-                    refined.extend(valid)
-                    refined.sort(key=lambda s: s["start_ms"])
-                    logger.info(
-                        "Refinement [%d-%d]: %d → %d spans",
-                        sec.start_ms, sec.end_ms, len(sec_spans), len(valid),
-                    )
-            except Exception as e:
-                logger.warning("Refinement call failed for section [%d-%d]: %s", sec.start_ms, sec.end_ms, e)
-
-        return refined
-
-    def _aggregated_segments_to_ad_spans(self, aggregated_segments: list) -> list[dict]:
-        """Convert aggregated segments classified as ads into ad span dicts.
-        
-        Returns list of dicts with keys: start_ms, end_ms, label, rationale
-        """
-        ad_spans = []
-        for agg_seg in aggregated_segments:
-            if agg_seg.content_type != ContentType.CONTENT:
-                label = "ADVERTISEMENT" if agg_seg.content_type == ContentType.ADVERTISEMENT else "SPONSOR"
-                ad_spans.append({
-                    "start_ms": agg_seg.start,
-                    "end_ms": agg_seg.end,
-                    "label": label,
-                    "rationale": "(heuristic classifier)"
-                })
-        return ad_spans
-
     def process_preview(self, episode_file_path: str, preview_output_path: str) -> dict:
         """Process a single episode and write a preview MP3 with suggested removals.
 
@@ -775,11 +444,8 @@ class AudioProcessor:
         """
         logger.info(f"Preview processing episode: {episode_file_path}")
 
-        two_stage = os.environ.get("TWO_STAGE_LLM", "false").lower() == "true"
-
         audio = self.load_and_validate_audio_file(episode_file_path)
         working_dir = self._get_episode_working_dir(episode_file_path)
-        transcripts_dir = self._get_episode_transcripts_dir(episode_file_path)
 
         wav_path = os.path.join(working_dir, "audio_for_transcription.wav")
         self._export_audio_to_wav(audio, wav_path)
@@ -790,73 +456,7 @@ class AudioProcessor:
         finally:
             self._discard_transcription_wav(wav_path)
 
-        episode_name = os.path.splitext(os.path.basename(episode_file_path))[0]
-
-        # Stage 1: LLM span identification
-        llm_answered = True
-        try:
-            stage1_spans = self._run_section_llm(segments, transcripts_dir, episode_name=episode_name)
-        except Exception as e:
-            logger.warning(f"Preview stage-1 LLM failed: {e}")
-            stage1_spans = []
-            llm_answered = False
-
-        # Stage 1b: code-level post-processing
-        postprocessed_spans = span_postprocess.postprocess_spans(stage1_spans, segments) if stage1_spans else stage1_spans
-
-        # Stage 2 (optional): LLM boundary refinement
-        refined_spans = None
-        if two_stage and postprocessed_spans:
-            logger.info("Running stage-2 LLM boundary refinement...")
-            sections = section_processor.make_sections_from_segments(segments)
-            try:
-                refined_spans = self._run_refinement_llm(postprocessed_spans, sections, transcripts_dir, episode_name)
-            except Exception as e:
-                logger.warning(f"Stage-2 refinement failed: {e}")
-                refined_spans = postprocessed_spans
-
-        final_spans = refined_spans if refined_spans is not None else postprocessed_spans
-
-        if llm_answered:
-            logger.info(f"Using {len(final_spans)} LLM spans for preview audio cut.")
-            classified_segments = _classify_against_spans(segments, final_spans)
-        else:
-            logger.info("Using heuristic classifier as fallback for preview...")
-            classifier = SegmentClassifier()
-            classified_segments = classifier.classify_segments(segments)
-
-        classifier = SegmentClassifier()
-        aggregated_segments = classifier.aggregate_segments(classified_segments)
-        preview_audio = self.cut_and_stitch_audio(audio, aggregated_segments)
-
-        os.makedirs(os.path.dirname(preview_output_path), exist_ok=True)
-        preview_audio.export(preview_output_path, format="mp3", bitrate=_source_bitrate(episode_file_path))
-        logger.info(f"Saved preview audio to: {preview_output_path}")
-
-        transcript_path = preview_output_path.replace('.mp3', '_transcript.txt')
-        self._save_preview_transcript(transcript_path, aggregated_segments, classified_segments)
-        logger.info(f"Saved preview transcript to: {transcript_path}")
-
-        preview_dir = os.path.dirname(preview_output_path)
-        predictions_path = os.path.join(preview_dir, f"{episode_name}_predictions.json")
-        predictions_to_save = final_spans if llm_answered else self._aggregated_segments_to_ad_spans(aggregated_segments)
-        try:
-            with open(predictions_path, 'w', encoding='utf-8') as f:
-                json.dump({"predictions": predictions_to_save}, f, indent=2, ensure_ascii=False)
-        except Exception as e:
-            logger.warning(f"Failed to save predictions: {e}")
-            predictions_path = None
-
-        return {
-            "audio_path": preview_output_path,
-            "transcript_path": transcript_path,
-            "predictions_path": predictions_path,
-            "segments": segments,
-            "ad_spans": predictions_to_save,
-            "stage1_spans": stage1_spans,
-            "postprocessed_spans": postprocessed_spans,
-            "refined_spans": refined_spans,
-        }
+        return self.process_preview_with_segments(episode_file_path, preview_output_path, segments)
 
     def process_preview_with_segments(self, episode_file_path: str, preview_output_path: str, segments: list[Segment]) -> dict:
         """Process a preview using pre-loaded (cached) segments.
@@ -873,56 +473,18 @@ class AudioProcessor:
         """
         logger.info(f"Preview processing episode (using cached segments): {episode_file_path}")
 
-        two_stage = os.environ.get("TWO_STAGE_LLM", "false").lower() == "true"
-
         audio = self.load_and_validate_audio_file(episode_file_path)
         episode_name = os.path.splitext(os.path.basename(episode_file_path))[0]
         transcripts_dir = self._get_episode_transcripts_dir(episode_file_path)
 
         logger.info(f"Using {len(segments)} cached segments (skipping transcription)")
 
-        # Stage 1: LLM span identification
-        llm_answered = True
-        try:
-            stage1_spans = self._run_section_llm(segments, transcripts_dir, episode_name=episode_name)
-        except Exception as e:
-            logger.warning(f"Preview stage-1 LLM failed: {e}")
-            stage1_spans = []
-            llm_answered = False
-
-        # Stage 1b: code-level post-processing (merge nearby, extend for CTA)
-        if stage1_spans:
-            postprocessed_spans = span_postprocess.postprocess_spans(stage1_spans, segments)
-        else:
-            postprocessed_spans = stage1_spans
-
-        # Stage 2 (optional): LLM boundary refinement
-        refined_spans = None
-        if two_stage and postprocessed_spans:
-            logger.info("Running stage-2 LLM boundary refinement...")
-            sections = section_processor.make_sections_from_segments(segments)
-            try:
-                refined_spans = self._run_refinement_llm(
-                    postprocessed_spans, sections, transcripts_dir, episode_name
-                )
-            except Exception as e:
-                logger.warning(f"Stage-2 refinement failed: {e}")
-                refined_spans = postprocessed_spans
-
-        # Use best available spans for the audio cut
-        final_spans = refined_spans if refined_spans is not None else postprocessed_spans
-
-        if llm_answered:
-            logger.info(f"Using {len(final_spans)} LLM spans for preview audio cut.")
-            classified_segments = _classify_against_spans(segments, final_spans)
-        else:
-            logger.info("Using heuristic classifier as fallback for preview...")
-            classifier = SegmentClassifier()
-            classified_segments = classifier.classify_segments(segments)
-
-        classifier = SegmentClassifier()
-        aggregated_segments = classifier.aggregate_segments(classified_segments)
-        preview_audio = self.cut_and_stitch_audio(audio, aggregated_segments)
+        detection = detectors.detect(detectors.Episode(
+            name=episode_name, segments=segments, audio_path=episode_file_path,
+            transcripts_dir=transcripts_dir), apply_policy=False)
+        classified_segments = detectors.classify_against_spans(segments, detection.spans)
+        aggregated_segments = SegmentClassifier().aggregate_segments(classified_segments)
+        preview_audio = self.cut_and_stitch_audio(audio, detection.cuts)
 
         os.makedirs(os.path.dirname(preview_output_path), exist_ok=True)
         preview_audio.export(preview_output_path, format="mp3", bitrate=_source_bitrate(episode_file_path))
@@ -934,10 +496,9 @@ class AudioProcessor:
 
         preview_dir = os.path.dirname(preview_output_path)
         predictions_path = os.path.join(preview_dir, f"{episode_name}_predictions.json")
-        predictions_to_save = final_spans if llm_answered else self._aggregated_segments_to_ad_spans(aggregated_segments)
         try:
             with open(predictions_path, 'w', encoding='utf-8') as f:
-                json.dump({"predictions": predictions_to_save}, f, indent=2, ensure_ascii=False)
+                json.dump({"predictions": detection.spans}, f, indent=2, ensure_ascii=False)
         except Exception as e:
             logger.warning(f"Failed to save predictions: {e}")
             predictions_path = None
@@ -947,9 +508,7 @@ class AudioProcessor:
             "transcript_path": transcript_path,
             "predictions_path": predictions_path,
             "segments": segments,
-            "ad_spans": predictions_to_save,
-            "stage1_spans": stage1_spans,
-            "postprocessed_spans": postprocessed_spans,
-            "refined_spans": refined_spans,
+            "ad_spans": detection.spans,
+            "found_spans": detection.found,
         }
 

@@ -19,8 +19,9 @@ Use `uv`; never install into a global Python.
 ## Layout
 
 - `pipeline.py` — stage orchestration, storage budget, run log
-- `skipcastify/services/` — `download_episode`, `audio_processor` (transcribe +
-  LLM detection), `span_postprocess`, `section_processor`, `publisher`, `ad_eval`
+- `skipcastify/services/` — `download_episode`, `audio_processor` (transcribe,
+  cut), `detectors` (who finds the ads, and the fallback order),
+  `span_postprocess`, `section_processor`, `publisher`, `ad_eval`
 - `skipcastify/llm_prompts/identify_ads_prompt.txt` — the detection prompt,
   edited independently of the code
 - `server.py` + `templates/` — feeds, dashboard, labeling UI

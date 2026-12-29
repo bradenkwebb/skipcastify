@@ -4,6 +4,7 @@ on:
   pull_request:
     paths:
       - skipcastify/llm_prompts/**
+      - skipcastify/services/detectors.py
       - skipcastify/services/span_postprocess.py
       - skipcastify/services/section_processor.py
       - skipcastify/services/llm_utils.py
