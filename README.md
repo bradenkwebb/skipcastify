@@ -276,7 +276,8 @@ Machine-written drafts live apart from ground truth, in
 `data/labels/drafts/<run>/<episode>_labels.json`, one folder per run (such as
 `claude-opus-5-6-2026-12-22`), and are never edited. Each holds `method`,
 `actor`, `evidence`, `guidelines`, `created`, `audio_sha256` and `spans`.
-**Start from draft** on `/label` copies the newest one that matches the audio.
+**Start from draft** on `/label` copies the newest one that matches the audio, and the page shows what the labels
+started from.
 
 A label file's `started_from` says what its spans began as:
 

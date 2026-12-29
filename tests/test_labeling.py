@@ -242,3 +242,24 @@ def test_draft_of_other_audio_or_broken_is_not_offered(data):
     assert load(c)['draft'] is None
     write_draft(tmp, audio_sha256='aaa')
     assert load(c)['draft']['run'] == 'claude-2026-12-22'
+
+
+def blanks(tmp):
+    return [(s['start'], s['end']) for s in labeling.load_episode(tmp, EP)['segments'] if s.get('blank')]
+
+
+def test_long_stretches_without_a_transcript_get_a_line(data):
+    _, tmp = data
+    segs = [{'start': 6000, 'end': 9000, 'text': 'a'}, {'start': 13000, 'end': 14000, 'text': 'b'},
+            {'start': 46000, 'end': 47000, 'text': 'c'}]
+    (tmp / 'transcripts' / f'{EP}_transcript.json').write_text(json.dumps(segs))
+    assert blanks(tmp) == [(0, 6000), (14000, 46000)]
+    with open(tmp / 'metrics' / 'events.jsonl', 'a') as f:
+        f.write(json.dumps({'event': 'episode_start', 'episode_name': EP, 'raw_duration_s': 60.0}) + '\n')
+    assert blanks(tmp) == [(0, 6000), (14000, 46000), (47000, 60000)]
+
+
+def test_label_past_the_last_line_gets_a_line_without_a_known_duration(data):
+    _, tmp = data
+    labeling.save_labels(tmp, EP, [{'start_ms': 16000, 'end_ms': 48000, 'label': 'ad'}], False)
+    assert blanks(tmp) == [(15000, 48000)]
