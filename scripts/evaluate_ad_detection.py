@@ -16,12 +16,9 @@ Example:
 """
 
 import json
+import logging
 import sys
 from pathlib import Path
-
-sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-
-import logging
 
 from skipcastify.services.ground_truth import GroundTruthStore, evaluate_predictions
 

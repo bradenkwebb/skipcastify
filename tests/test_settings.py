@@ -9,9 +9,9 @@ import pytest
 os.environ.update({'FEED_USERNAME': 'testuser', 'FEED_PASSWORD': 'testpass',
                    'EPISODE_TOKEN': 'testtoken', 'DATA_DIR': ''})
 
-import server as server_module  # noqa: E402
-from skipcastify.services import cut_policy, settings  # noqa: E402
-from skipcastify.services.state_manager import StateManager  # noqa: E402
+import server as server_module
+from skipcastify.services import cut_policy, settings
+from skipcastify.services.state_manager import StateManager
 
 AUTH = {'Authorization': 'Basic dGVzdHVzZXI6dGVzdHBhc3M='}
 WRITE = {**AUTH, 'X-Skipcastify': '1', 'Sec-Fetch-Site': 'same-origin'}

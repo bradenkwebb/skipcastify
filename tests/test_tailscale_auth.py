@@ -10,7 +10,7 @@ import pytest
 os.environ.update({'FEED_USERNAME': 'testuser', 'FEED_PASSWORD': 'testpass',
                    'EPISODE_TOKEN': 'testtoken', 'DATA_DIR': ''})
 
-import server as server_module  # noqa: E402
+import server as server_module
 
 ME = "me@example.com"
 LOOPBACK = {"REMOTE_ADDR": "127.0.0.1"}

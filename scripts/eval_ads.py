@@ -33,15 +33,13 @@ import tempfile
 from datetime import datetime
 from pathlib import Path
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from dotenv import load_dotenv
 
-from dotenv import load_dotenv  # noqa: E402
-
-from skipcastify.services import cut_policy, labeling, span_postprocess  # noqa: E402
-from skipcastify.services.ad_eval import score  # noqa: E402
-from skipcastify.services.audio_processor import Segment  # noqa: E402
-from skipcastify.services.detectors import DEFAULT_PROMPT_PATH, LLMDetector  # noqa: E402
-from skipcastify.services.llm_monitor import get_monitor  # noqa: E402
+from skipcastify.services import cut_policy, labeling, span_postprocess
+from skipcastify.services.ad_eval import score
+from skipcastify.services.audio_processor import Segment
+from skipcastify.services.detectors import DEFAULT_PROMPT_PATH, LLMDetector
+from skipcastify.services.llm_monitor import get_monitor
 
 
 def reviewed_episodes(data_dir: Path, filters: list[str]) -> list[str]:
