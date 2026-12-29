@@ -43,8 +43,8 @@ def any_overlap(spans: list[dict], start_ms: int, end_ms: int) -> bool:
 def detect(segments, episode_name: str) -> list[dict]:
     """Spans the pipeline would cut for this clip, under the default policy."""
     from skipcastify.services import cut_policy, span_postprocess
-    from skipcastify.services.audio_processor import AudioProcessor
+    from skipcastify.services.detectors import LLMDetector
     with tempfile.TemporaryDirectory() as tmp:
-        spans = AudioProcessor("data")._run_section_llm(segments, tmp, episode_name=episode_name)
+        spans = LLMDetector().find_spans(segments, tmp, episode_name=episode_name)
     spans = [s for s in spans if cut_policy.span_label(s) in cut_policy.DEFAULT_CUT]
     return span_postprocess.postprocess_spans(spans, segments) if spans else spans

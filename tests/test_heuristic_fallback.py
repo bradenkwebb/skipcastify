@@ -23,6 +23,7 @@ import pytest
 
 from skipcastify.models.content import ContentType
 from skipcastify.services.audio_processor import AudioProcessor, Segment
+from skipcastify.services.detectors import LLMDetector
 from skipcastify.services.segment_classifier import SegmentClassifier
 
 AD_TYPES = {ContentType.ADVERTISEMENT, ContentType.SPONSOR}
@@ -38,9 +39,9 @@ _REAL_SEGMENTS = [
 ]
 
 
-def _aggregated_from_process(tmp_path, segments, *, llm_spans=None, llm_raises=False):
-    """Run process() with the heavy stages mocked and return the aggregated
-    segments it handed to the stitcher — i.e. what it decided to cut."""
+def _cuts_from_process(tmp_path, segments, *, llm_spans=None, llm_raises=False):
+    """Run process() with the heavy stages mocked and return the
+    (start_ms, end_ms) ranges it decided to cut."""
     data_dir = tmp_path / "data"
     raw_dir = data_dir / "podcasts" / "raw" / "test-feed"
     raw_dir.mkdir(parents=True)
@@ -51,14 +52,14 @@ def _aggregated_from_process(tmp_path, segments, *, llm_spans=None, llm_raises=F
     processed = MagicMock(); processed.duration_seconds = 2600.0
     captured = []
 
-    def fake_stitch(self, audio, aggregated_segments):
-        captured.extend(aggregated_segments)
+    def fake_stitch(self, audio, ranges):
+        captured.extend(ranges)
         return processed
 
-    llm = (patch.object(AudioProcessor, "_run_section_llm",
+    llm = (patch.object(LLMDetector, "find_spans",
                         side_effect=RuntimeError("all 6 LLM section calls failed"))
            if llm_raises else
-           patch.object(AudioProcessor, "_run_section_llm", return_value=llm_spans or []))
+           patch.object(LLMDetector, "find_spans", return_value=llm_spans or []))
 
     processor = AudioProcessor(str(data_dir))
     with patch.object(AudioProcessor, "load_and_validate_audio_file", return_value=audio), \
@@ -77,29 +78,25 @@ class TestNoAdsMeansNoCuts:
     """An empty span list is an answer, not a failure."""
 
     def test_an_ad_free_episode_keeps_the_garbled_ad_mention(self, tmp_path):
-        aggregated = _aggregated_from_process(tmp_path, _REAL_SEGMENTS, llm_spans=[])
-        cut = [s for s in aggregated if s.content_type in AD_TYPES]
+        cut = _cuts_from_process(tmp_path, _REAL_SEGMENTS, llm_spans=[])
         assert cut == [], (
             "the LLM returned no spans, so nothing should be cut; instead the "
-            f"keyword heuristic marked {[(s.start, s.end) for s in cut]}")
+            f"keyword heuristic marked {cut}")
 
     def test_the_6_2_second_span_is_not_cut(self, tmp_path):
         """The exact span that shipped: [2526750-2532930]."""
-        aggregated = _aggregated_from_process(tmp_path, _REAL_SEGMENTS, llm_spans=[])
-        for seg in aggregated:
-            if seg.content_type in AD_TYPES:
-                assert not (seg.start < 2_532_930 and seg.end > 2_526_750), \
-                    "the conversation about an attack ad was cut as an advertisement"
+        cut = _cuts_from_process(tmp_path, _REAL_SEGMENTS, llm_spans=[])
+        assert not any(start < 2_532_930 and end > 2_526_750 for start, end in cut), \
+            "the conversation about an attack ad was cut as an advertisement"
 
     def test_spans_the_llm_does_return_are_still_cut(self, tmp_path):
         """The fix must not disarm detection on episodes that do have ads."""
-        aggregated = _aggregated_from_process(
+        cut = _cuts_from_process(
             tmp_path, _REAL_SEGMENTS,
             llm_spans=[{"start_ms": 2_520_000, "end_ms": 2_526_000,
                         "label": "ADVERTISEMENT", "rationale": "x"}])
-        cut = [s for s in aggregated if s.content_type in AD_TYPES]
         assert cut, "an LLM-identified span was not cut"
-        assert cut[0].start == 2_520_000
+        assert cut[0][0] == 2_520_000
 
 
 class TestTheFallbackStillExists:
@@ -107,37 +104,31 @@ class TestTheFallbackStillExists:
     than shipping an unprocessed episode."""
 
     def test_an_llm_failure_falls_back_to_the_heuristic(self, tmp_path):
-        aggregated = _aggregated_from_process(tmp_path, _REAL_SEGMENTS, llm_raises=True)
-        cut = [s for s in aggregated if s.content_type in AD_TYPES]
+        cut = _cuts_from_process(tmp_path, _REAL_SEGMENTS, llm_raises=True)
         assert cut, "an LLM outage should still fall back to keyword classification"
 
     def test_a_feed_that_keeps_ads_gets_no_heuristic_cuts(self, tmp_path, monkeypatch):
         policy = tmp_path / "policy.yaml"
         policy.write_text("feeds:\n  test-feed:\n    cut: []\n")
         monkeypatch.setenv("CUT_POLICY", str(policy))
-        aggregated = _aggregated_from_process(tmp_path, _REAL_SEGMENTS, llm_raises=True)
-        assert not [s for s in aggregated if s.content_type in AD_TYPES]
+        cut = _cuts_from_process(tmp_path, _REAL_SEGMENTS, llm_raises=True)
+        assert not cut
 
 
 class TestAllSectionsFailingIsNotAnEmptyAnswer:
-    """_run_section_llm must not report "no ads" when nothing answered."""
-
-    def _processor(self, tmp_path):
-        return AudioProcessor(str(tmp_path / "data"))
+    """LLMDetector.find_spans must not report "no ads" when nothing answered."""
 
     def test_total_failure_raises(self, tmp_path):
-        processor = self._processor(tmp_path)
         segments = [Segment(start=0, end=5_000, text="hello")]
-        with patch("skipcastify.services.audio_processor.llm_utils.call_llm",
+        with patch("skipcastify.services.detectors.llm_utils.call_llm",
                    side_effect=ValueError("OPENAI_API_KEY not set in environment")), \
              patch("skipcastify.services.audio_processor.metrics.log_event"):
             with pytest.raises(RuntimeError, match="section calls failed"):
-                processor._run_section_llm(segments, str(tmp_path),
+                LLMDetector().find_spans(segments, str(tmp_path),
                                           episode_name="ep", feed_slug="f")
 
     def test_one_answering_section_is_enough(self, tmp_path):
         """A partial outage keeps the sections that did answer."""
-        processor = self._processor(tmp_path)
         # Two sections: the section step is 570s, so 1200s of audio spans more
         # than one window.
         segments = [Segment(start=i * 60_000, end=(i + 1) * 60_000, text=f"line {i}")
@@ -155,10 +146,10 @@ class TestAllSectionsFailingIsNotAnEmptyAnswer:
                 prompt_tokens=1, completion_tokens=1,
                 cached_tokens=0, cost_usd=0.0)
 
-        with patch("skipcastify.services.audio_processor.llm_utils.call_llm",
+        with patch("skipcastify.services.detectors.llm_utils.call_llm",
                    side_effect=fake_call), \
              patch("skipcastify.services.audio_processor.metrics.log_event"):
-            spans = processor._run_section_llm(segments, str(tmp_path),
+            spans = LLMDetector().find_spans(segments, str(tmp_path),
                                                episode_name="ep", feed_slug="f")
         assert calls["n"] > 1, "expected more than one section in this fixture"
         assert [(s["start_ms"], s["end_ms"]) for s in spans] == [(600_000, 610_000)]
@@ -183,7 +174,7 @@ class TestWhyTheHeuristicCannotRunUnsupervised:
 def _preview(tmp_path, segments, *, cached, llm_spans=None, llm_raises=False):
     """Run one of the two preview paths with the heavy stages mocked.
 
-    Returns (aggregated_segments_handed_to_the_stitcher, result_dict).
+    Returns (ranges_to_cut, result_dict).
     """
     data_dir = tmp_path / "data"
     raw_dir = data_dir / "podcasts" / "raw" / "test-feed"
@@ -196,14 +187,14 @@ def _preview(tmp_path, segments, *, cached, llm_spans=None, llm_raises=False):
     processed = MagicMock(); processed.duration_seconds = 2600.0
     captured = []
 
-    def fake_stitch(self, audio, aggregated_segments):
-        captured.extend(aggregated_segments)
+    def fake_stitch(self, audio, ranges):
+        captured.extend(ranges)
         return processed
 
-    llm = (patch.object(AudioProcessor, "_run_section_llm",
+    llm = (patch.object(LLMDetector, "find_spans",
                         side_effect=RuntimeError("all 6 LLM section calls failed"))
            if llm_raises else
-           patch.object(AudioProcessor, "_run_section_llm", return_value=llm_spans or []))
+           patch.object(LLMDetector, "find_spans", return_value=llm_spans or []))
 
     processor = AudioProcessor(str(data_dir))
     with patch.object(AudioProcessor, "load_and_validate_audio_file", return_value=audio), \
@@ -232,11 +223,10 @@ class TestThePreviewPathsAgreeWithProduction:
     """
 
     def test_an_ad_free_episode_keeps_the_garbled_ad_mention(self, tmp_path, cached):
-        aggregated, _ = _preview(tmp_path, _REAL_SEGMENTS, cached=cached, llm_spans=[])
-        cut = [s for s in aggregated if s.content_type in AD_TYPES]
+        cut, _ = _preview(tmp_path, _REAL_SEGMENTS, cached=cached, llm_spans=[])
         assert cut == [], (
             "the LLM returned no spans, so the preview should cut nothing; instead "
-            f"the keyword heuristic marked {[(s.start, s.end) for s in cut]}")
+            f"the keyword heuristic marked {cut}")
 
     def test_predictions_are_not_polluted_by_the_heuristic(self, tmp_path, cached):
         """What eval scores must be the detector's answer, not a keyword hit."""
@@ -246,18 +236,16 @@ class TestThePreviewPathsAgreeWithProduction:
             f"LLM declared ad-free: {result['ad_spans']}")
 
     def test_spans_the_llm_does_return_are_still_cut(self, tmp_path, cached):
-        aggregated, result = _preview(
+        cut, result = _preview(
             tmp_path, _REAL_SEGMENTS, cached=cached,
             llm_spans=[{"start_ms": 2_520_000, "end_ms": 2_526_000,
                         "label": "ADVERTISEMENT", "rationale": "x"}])
-        cut = [s for s in aggregated if s.content_type in AD_TYPES]
         assert cut, "an LLM-identified span was not cut in the preview"
-        assert cut[0].start == 2_520_000
+        assert cut[0][0] == 2_520_000
         assert result["ad_spans"][0]["start_ms"] == 2_520_000
 
     def test_an_llm_failure_still_falls_back_to_the_heuristic(self, tmp_path, cached):
-        aggregated, _ = _preview(tmp_path, _REAL_SEGMENTS, cached=cached, llm_raises=True)
-        cut = [s for s in aggregated if s.content_type in AD_TYPES]
+        cut, _ = _preview(tmp_path, _REAL_SEGMENTS, cached=cached, llm_raises=True)
         assert cut, "an LLM outage should still fall back to keyword classification"
 
 
@@ -283,7 +271,7 @@ def test_the_transcription_wav_does_not_outlive_the_run(tmp_path):
     with patch.object(AudioProcessor, "load_and_validate_audio_file", return_value=audio), \
          patch.object(AudioProcessor, "_export_audio_to_wav", fake_export), \
          patch.object(AudioProcessor, "transcribe_with_whisper", return_value=_REAL_SEGMENTS), \
-         patch.object(AudioProcessor, "_run_section_llm", return_value=[]), \
+         patch.object(LLMDetector, "find_spans", return_value=[]), \
          patch.object(AudioProcessor, "cut_and_stitch_audio", lambda self, a, b: audio), \
          patch("skipcastify.services.audio_processor._source_bitrate", return_value="128k"), \
          patch("skipcastify.services.audio_processor.metrics.log_event"):

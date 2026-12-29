@@ -5,14 +5,7 @@ import pytest
 from pydub import AudioSegment
 from pydub.generators import Sine
 
-from skipcastify.models.content import ContentType
 from skipcastify.services.audio_processor import AudioProcessor
-from skipcastify.services.segment_classifier import AggregatedSegment
-
-
-def _seg(start, end, content_type):
-    return AggregatedSegment(start=start, end=end, text=[""],
-                             content_type=content_type, segment_count=1)
 
 
 @pytest.fixture
@@ -34,12 +27,8 @@ def test_only_ad_range_removed_gaps_preserved(processor):
              + AudioSegment.silent(duration=5000, frame_rate=fr))
     assert len(audio) == 10000
 
-    segments = [
-        _seg(0, 2000, ContentType.CONTENT),
-        _seg(3000, 5000, ContentType.ADVERTISEMENT),
-        _seg(6000, 8000, ContentType.CONTENT),
-    ]
-    result = processor.cut_and_stitch_audio(audio, segments)
+    ranges = [(3000, 5000)]
+    result = processor.cut_and_stitch_audio(audio, ranges)
 
     assert len(result) == 8000, "should remove only the 2s ad, keeping gaps"
     assert result.max_dBFS == float("-inf"), "the tone (ad) should be gone; rest is silence"
@@ -47,30 +36,27 @@ def test_only_ad_range_removed_gaps_preserved(processor):
 
 def test_no_ads_returns_original_unchanged(processor):
     audio = AudioSegment.silent(duration=5000)
-    segments = [_seg(0, 2000, ContentType.CONTENT), _seg(3000, 5000, ContentType.CONTENT)]
-    result = processor.cut_and_stitch_audio(audio, segments)
+    ranges = []
+    result = processor.cut_and_stitch_audio(audio, ranges)
     assert len(result) == 5000
 
 
 def test_overlapping_ad_ranges_merged(processor):
     """Overlapping ad spans are merged so their union is removed exactly once."""
     audio = AudioSegment.silent(duration=10000)
-    segments = [
-        _seg(3000, 5000, ContentType.ADVERTISEMENT),
-        _seg(4000, 6000, ContentType.SPONSOR),   # overlaps the previous
-    ]
-    result = processor.cut_and_stitch_audio(audio, segments)
+    ranges = [(3000, 5000), (4000, 6000)]
+    result = processor.cut_and_stitch_audio(audio, ranges)
     assert len(result) == 7000, "union [3000-6000] (3s) removed once"
 
 
-def test_empty_segments_returns_original(processor):
+def test_backwards_range_is_ignored(processor):
     audio = AudioSegment.silent(duration=4000)
-    assert len(processor.cut_and_stitch_audio(audio, [])) == 4000
+    assert len(processor.cut_and_stitch_audio(audio, [(2000, 2000), (3000, 1000)])) == 4000
 
 
 def test_ad_at_end_removed(processor):
     """An ad running to the end of the file is removed without index errors."""
     audio = AudioSegment.silent(duration=8000)
-    segments = [_seg(0, 6000, ContentType.CONTENT), _seg(6000, 8000, ContentType.ADVERTISEMENT)]
-    result = processor.cut_and_stitch_audio(audio, segments)
+    ranges = [(6000, 8000)]
+    result = processor.cut_and_stitch_audio(audio, ranges)
     assert len(result) == 6000

@@ -38,7 +38,7 @@ def test_eval_runs_reviewed_episodes_and_interleaves_arms(tmp_path, monkeypatch)
         calls.append(prompt_path)
         return [{"start_ms": 0, "end_ms": 4000, "label": "ADVERTISEMENT"}] if prompt_path == str(p1) else []
 
-    monkeypatch.setattr(eval_ads.AudioProcessor, "_run_section_llm", fake)
+    monkeypatch.setattr(eval_ads.LLMDetector, "find_spans", fake)
     out = tmp_path / "out"
     assert eval_ads.main(["--data-dir", str(tmp_path), "--runs", "2", "--prompt", str(p1),
                           "--prompt", str(p2), "--out", str(out)]) == 0

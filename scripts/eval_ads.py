@@ -39,11 +39,8 @@ from dotenv import load_dotenv  # noqa: E402
 
 from skipcastify.services import cut_policy, labeling, span_postprocess  # noqa: E402
 from skipcastify.services.ad_eval import score  # noqa: E402
-from skipcastify.services.audio_processor import (  # noqa: E402
-    DEFAULT_PROMPT_PATH,
-    AudioProcessor,
-    Segment,
-)
+from skipcastify.services.audio_processor import Segment  # noqa: E402
+from skipcastify.services.detectors import DEFAULT_PROMPT_PATH, LLMDetector  # noqa: E402
 from skipcastify.services.llm_monitor import get_monitor  # noqa: E402
 
 
@@ -68,7 +65,7 @@ def load(data_dir: Path, name: str):
 def detect(segments, name: str, prompt: str, feed: str | None = None) -> list[dict]:
     """The spans the pipeline would cut: LLM, then the feed's policy, then post-processing."""
     with tempfile.TemporaryDirectory() as tmp:
-        spans = AudioProcessor(tmp)._run_section_llm(segments, tmp, episode_name=f"eval-{name}", prompt_path=prompt)
+        spans = LLMDetector().find_spans(segments, tmp, episode_name=f"eval-{name}", prompt_path=prompt)
     spans, _ = cut_policy.split(spans, feed)
     return span_postprocess.postprocess_spans(spans, segments) if spans else []
 
