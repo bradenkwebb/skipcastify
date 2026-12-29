@@ -560,10 +560,20 @@ def label_episode(episode):
         return abort(403)
     body = request.get_json(silent=True) or {}
     try:
-        doc = labeling.save_labels(data_dir, episode, body.get('spans'), body.get('reviewed', False))
+        doc = labeling.save_labels(data_dir, episode, body.get('spans'), body.get('reviewed', False),
+                                   started_from=body.get('started_from', labeling.KEEP))
     except ValueError as e:
         return jsonify(error=str(e)), 400
     return jsonify(doc)
+
+
+@app.route('/api/label/<episode>/words.json')
+@require_auth
+def label_words(episode):
+    if not labeling.valid_episode(data_dir, episode):
+        return abort(404)
+    words = labeling.load_words(data_dir, episode)
+    return jsonify(words) if words is not None else abort(404)
 
 
 @app.route('/api/label/<episode>/audio')

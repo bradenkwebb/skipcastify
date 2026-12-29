@@ -29,12 +29,14 @@
   #done { display: flex; gap: 10px; align-items: center; padding: 8px 16px; flex-wrap: wrap;
           background: var(--ok-tint); border-bottom: 1px solid var(--ok-line); }
   #done b { color: var(--ok); }
-  body.locked #legend .chip[data-l], body.locked #bFill { opacity: .4; cursor: not-allowed; }
+  body.locked #legend .chip[data-l], body.locked #bFill, body.locked #bDraft { opacity: .4; cursor: not-allowed; }
   #legend { display: flex; gap: 6px; padding: 8px 16px; border-bottom: 1px solid var(--line);
             flex-wrap: wrap; align-items: center; }
   .chip { display: inline-flex; gap: 6px; align-items: center; padding: 3px 9px; border-radius: 999px;
           border: 1px solid var(--line); background: var(--panel); cursor: pointer; font-size: 13px; user-select: none; }
   .chip i { width: 10px; height: 10px; border-radius: 3px; display: inline-block; }
+  #origin { font-size: 12px; overflow-wrap: anywhere; }
+  #origin.draft { color: var(--accent); }
   #stats { margin-left: auto; font-size: 13px; font-variant-numeric: tabular-nums; }
   #stats b { font-weight: 600; }
   #save { font-size: 12px; min-width: 70px; text-align: right; }
@@ -51,6 +53,7 @@
   .row .tag { font-size: 11px; padding-top: 2px; white-space: nowrap; }
   .row .tag.miss { color: var(--ad); }
   .row .tag.over { color: var(--warn); }
+  .row.blank .x { color: var(--muted); font-style: italic; }
   .row.sel { background: var(--sel); }
   .row.cur { border-left-color: var(--accent); background: var(--sel-strong); }
   .row.playing .t { color: var(--fg); font-weight: 700; }
@@ -94,6 +97,38 @@
            border: 1px solid var(--line); padding: 8px 14px; border-radius: 8px; opacity: 0; transition: opacity .2s;
            pointer-events: none; }
   #toast.show { opacity: 1; }
+  /* On-screen play/pause, for touch: space does the same from the keyboard. */
+  #player { position: fixed; right: 68px; bottom: calc(14px + env(safe-area-inset-bottom)); display: flex; gap: 6px;
+            align-items: center; padding: 5px; border-radius: 999px; background: var(--panel); border: 1px solid var(--line);
+            box-shadow: 0 2px 10px rgba(0,0,0,.25); }
+  #player button { min-width: 44px; height: 40px; border-radius: 999px; font-size: 16px; padding: 0 12px; }
+  #pTime { font: 12px ui-monospace, Menlo, monospace; padding: 0 8px 0 2px; min-width: 6ch; text-align: right; }
+  body.hasplayer #toast { bottom: calc(72px + env(safe-area-inset-bottom)); }
+  /* Boundary zoom: a span edge, word by word. */
+  #zoom { position: fixed; left: 50%; transform: translateX(-50%); bottom: calc(10px + env(safe-area-inset-bottom));
+          width: min(640px, calc(100% - 20px)); background: var(--panel); border: 1px solid var(--line); border-radius: 12px;
+          box-shadow: 0 4px 18px rgba(0,0,0,.3); padding: 10px 12px 12px; z-index: 2; }
+  body.zooming #player { display: none; }
+  body.zooming #toast { bottom: calc(var(--zoomh, 220px) + 20px + env(safe-area-inset-bottom)); }
+  #zoom .zh { display: flex; align-items: center; gap: 8px; }
+  #zoom .zh b { font-weight: 600; }
+  #zoom .zh .x { margin-left: auto; }
+  #zHint { font-size: 12px; margin: 6px 0; }
+  #zWords { position: relative; display: flex; flex-wrap: wrap; gap: 6px; align-items: center; max-height: 40vh;
+            overflow-y: auto; padding: 8px 6px; }
+  #zWords .w { padding: 6px 8px; font-size: 15px; min-height: 36px; }
+  #zWords .w.in { background: color-mix(in srgb, var(--zc) 30%, var(--panel2)); border-color: var(--zc); }
+  #zWords .gap { font-size: 13px; padding: 0 4px; }
+  /* Drag handles, like text selection: a bar with a knob above (start) or below (end). */
+  #zWords .hd { position: absolute; width: 28px; margin-left: -14px; touch-action: none; cursor: ew-resize; z-index: 1; }
+  #zWords .hd::before { content: ''; position: absolute; left: 12.5px; top: 0; bottom: 0; width: 3px; background: var(--accent); border-radius: 2px; }
+  #zWords .hd::after { content: ''; position: absolute; left: 7px; width: 14px; height: 14px; border-radius: 50%; background: var(--accent); }
+  #zWords .hd.s::after { top: -8px; }
+  #zWords .hd.e::after { bottom: -8px; }
+  #zWords .hd:not(.on)::before, #zWords .hd:not(.on)::after { opacity: .55; }
+  #zoom .zf { display: flex; gap: 6px; align-items: center; margin-top: 10px; }
+  #zoom .zf button { min-height: 36px; }
+  #zAt { margin-left: auto; font: 12px ui-monospace, Menlo, monospace; }
   #help { position: fixed; inset: 0; background: var(--overlay); display: none; align-items: center; justify-content: center; }
   #help.show { display: flex; }
   #help > div { background: var(--panel); border: 1px solid var(--line); border-radius: 12px; padding: 18px 22px;
@@ -112,7 +147,9 @@
   <span class="tools" id="tools" hidden>
     <button id="bPred" title="Toggle predictions (p)">Predictions</button>
     <button id="bFill" title="Replace labels with the pipeline's cuts (P)">Start from cuts</button>
+    <button id="bDraft" title="Replace labels with the machine-written draft (D)">Start from draft</button>
     <button id="bRev" title="Mark the whole episode fully labeled, so unlabeled lines count as content (R)">Reviewed</button>
+    <button id="bUndo" title="Undo the last change (u)" disabled>Undo</button>
     <button id="bHelp" title="Keyboard shortcuts (?)">Keys</button>
     <span id="save" class="muted"></span>
   </span>
@@ -138,6 +175,20 @@
 </div>
 <div id="wrap" hidden><div id="rows" tabindex="0"></div><canvas id="mini"></canvas></div>
 <div id="toast"></div>
+<div id="player" hidden>
+  <button id="pPlay" title="Play the selection / pause (space)" aria-label="Play">▶</button>
+  <span id="pTime" class="muted"></span>
+  <button id="pZoom" title="Adjust this span's edges word by word (z)" hidden>Adjust edges</button>
+</div>
+<div id="zoom" hidden>
+  <div class="zh"><b id="zLabel"></b>
+    <button class="x" id="zClose" aria-label="Close" title="Close (Esc)">✕</button></div>
+  <div id="zHint" class="muted"></div>
+  <div id="zWords"></div>
+  <div class="zf"><button id="zHear" title="Hear 5s around this edge (e)">▶ Hear</button>
+    <button id="zEarlier" title="Move the edge 0.5s earlier">−0.5s</button>
+    <button id="zLater" title="Move the edge 0.5s later">+0.5s</button><span id="zAt" class="muted"></span></div>
+</div>
 <div id="help"><div>
   <h3>Move & select</h3>
   <table>
@@ -154,12 +205,14 @@
     <tr><td><kbd>3</kbd></td><td>intro / outro / credits</td><td></td><td></td></tr>
     <tr><td><kbd>0</kbd> / <kbd>⌫</kbd></td><td>back to content</td><td><kbd>u</kbd> <kbd>^z</kbd> · <kbd>^r</kbd> <kbd>^⇧z</kbd></td><td>undo · redo</td></tr>
     <tr><td><kbd>,</kbd> <kbd>.</kbd> / <kbd>⌥←</kbd> <kbd>⌥→</kbd></td><td>nudge span start ∓0.5s</td><td><kbd>&lt;</kbd> <kbd>&gt;</kbd> / <kbd>⌥⇧←</kbd> <kbd>⌥⇧→</kbd></td><td>nudge span end ∓0.5s</td></tr>
+    <tr><td><kbd>z</kbd> or Adjust edges</td><td>drag a span's edges word by word</td><td></td><td></td></tr>
     <tr><td><kbd>b</kbd></td><td>back to the episode list</td><td><kbd>Enter</kbd></td><td>next unreviewed episode (once reviewed)</td></tr>
     <tr><td><kbd>R</kbd></td><td>mark the whole episode reviewed (locks edits)</td><td><kbd>P</kbd></td><td>start from the pipeline's cuts</td></tr>
+    <tr><td><kbd>D</kbd></td><td>start from the machine-written draft</td><td></td><td></td></tr>
   </table>
   <h3>Listen (raw audio, off until you press play)</h3>
   <table>
-    <tr><td><kbd>space</kbd></td><td>play selection / pause</td><td><kbd>e</kbd></td><td>play around the nearest span edge</td></tr>
+    <tr><td><kbd>space</kbd> or ▶</td><td>play selection / pause</td><td><kbd>e</kbd></td><td>play around the nearest span edge</td></tr>
     <tr><td>click a timestamp</td><td>play from there</td><td><kbd>p</kbd></td><td>toggle the pipeline-cut stripe</td></tr>
   </table>
   <p class="muted" style="margin:12px 0 0">Saves automatically. Stripe right of the label bar = what the pipeline cut
@@ -315,6 +368,7 @@ async function picker() {
 let S = [], spans = [], predCut = [], reviewed = false, dur = 1;
 let cur = 0, anchor = 0, rowEls = [];
 let undo = [], redo = [], lastNudged = null;
+let startedFrom = null, draft = null, predictedAt = null;
 let audio = null, playEnd = null;
 let showPred = store('label.pred') !== '0';
 
@@ -370,11 +424,11 @@ function intersect(x, y) {
 let SPOKEN = [];  // transcribed time; Whisper gaps can't be cut, so they don't score
 function ofLabel(...ls) { return intersect(union(spans.filter(s => ls.includes(s.label)).map(s => [s.start_ms, s.end_ms])), SPOKEN); }
 
-function snapshot() { undo.push(JSON.stringify({spans, reviewed})); if (undo.length > 300) undo.shift(); redo = []; }
+function snapshot() { undo.push(JSON.stringify({spans, reviewed, startedFrom})); if (undo.length > 300) undo.shift(); redo = []; }
 function restore(from, to) {
   if (!from.length) return toast('Nothing to ' + (from === undo ? 'undo' : 'redo'));
-  to.push(JSON.stringify({spans, reviewed}));
-  ({spans, reviewed} = JSON.parse(from.pop()));
+  to.push(JSON.stringify({spans, reviewed, startedFrom}));
+  ({spans, reviewed, startedFrom} = JSON.parse(from.pop()));
   lastNudged = null; changed();
 }
 
@@ -399,10 +453,10 @@ function mergeSpans(list) {
   }
   return merged;
 }
-// Spans covering no line midpoint are invisible slivers (old labels left in the gaps between lines).
+// Same rule in LabelEditor.tidy (iOS): drop slivers under 1s that cover no line midpoint.
 function tidySpans() {
   const before = JSON.stringify(spans);
-  spans = mergeSpans(spans.filter(s => S.some(r => { const m = (r.start + r.end) / 2; return m > s.start_ms && m < s.end_ms; })));
+  spans = mergeSpans(spans.filter(s => s.end_ms - s.start_ms >= 1000 || S.some(r => { const m = (r.start + r.end) / 2; return m > s.start_ms && m < s.end_ms; })));
   return JSON.stringify(spans) !== before;
 }
 // Reviewed episodes are ground truth; edits need an explicit R first.
@@ -424,12 +478,18 @@ function nudge(edge, delta) {
   let sp = spanAtRow(cur);
   if (lastNudged && spans.includes(lastNudged)) sp = lastNudged;
   if (!sp) return toast('No labeled span on this line');
-  snapshot();
+  moveEdge(sp, edge, (edge === 'start' ? sp.start_ms : sp.end_ms) + delta);
+}
+// Same rule in LabelEditor.moveEdge (iOS): stay clear of neighbouring spans, keep 250ms.
+function moveEdge(sp, edge, ms, snap = true) {
+  if (locked()) return;
+  if (snap) snapshot();
   const k = spans.indexOf(sp), prev = spans[k - 1], next = spans[k + 1];
-  if (edge === 'start') sp.start_ms = Math.max(prev ? prev.end_ms : 0, Math.min(sp.end_ms - 250, sp.start_ms + delta));
-  else sp.end_ms = Math.min(next ? next.start_ms : dur, Math.max(sp.start_ms + 250, sp.end_ms + delta));
+  if (edge === 'start') sp.start_ms = Math.max(prev ? prev.end_ms : 0, Math.min(sp.end_ms - 250, ms));
+  else sp.end_ms = Math.min(next ? next.start_ms : dur, Math.max(sp.start_ms + 250, ms));
   lastNudged = sp;
-  toast(`${edge} → ${fmt(edge === 'start' ? sp.start_ms : sp.end_ms)} (${((edge === 'start' ? sp.start_ms : sp.end_ms) / 1000).toFixed(1)}s)`);
+  const at = edge === 'start' ? sp.start_ms : sp.end_ms;
+  if ($('zoom').hidden) toast(`${edge} → ${fmt(at)} (${(at / 1000).toFixed(1)}s)`);
   changed();
 }
 
@@ -462,17 +522,19 @@ function jumpBoundary(d) {
 
 function render() {
   $('rows').innerHTML = S.map((r, i) =>
-    `<div class="row" data-i="${i}"><span class="t">${fmt(r.start)}</span><span class="b"></span>`
+    `<div class="row${r.blank ? ' blank' : ''}" data-i="${i}"><span class="t">${fmt(r.start)}</span><span class="b"></span>`
     + `<span class="p"></span><span class="x">${esc(r.text)}</span><span class="tag"></span></div>`).join('');
   rowEls = [...$('rows').children];
 }
 function paintSel() {
   const [i, j] = selRange();
   rowEls.forEach((el, k) => { el.classList.toggle('sel', k >= i && k <= j); el.classList.toggle('cur', k === cur); });
+  syncPlayerVis();
+  renderZoom();
   drawMini();
 }
 function changed() {
-  const ads = ofLabel(...CUT), cut = union(S.filter((r, i) => predCut[i]).map(r => [r.start, r.end]));
+  const ads = ofLabel(...CUT), cut = union(S.filter((r, i) => predCut[i] && !r.blank).map(r => [r.start, r.end]));
   rowEls.forEach((el, i) => {
     const r = S[i], d = r.end - r.start || 1;
     el.querySelector('.b').style.background = barBg(r);
@@ -488,11 +550,22 @@ function changed() {
   $('stats').innerHTML = !spans.length && !reviewed ? `${cutTxt} · <span class="muted">not labeled yet</span>`
     : `should cut <b>${fmt(adMs)}</b> · ${cutTxt}` + (PRED_N ? ` · <span style="color:var(--ad)">missed <b>${fmt(missed)}</b></span>`
       + ` · <span style="color:var(--warn)">wrongly cut <b>${fmt(over)}</b></span>` : '');
+  showOrigin();
+  $('bUndo').disabled = !undo.length;
   $('bRev').classList.toggle('on', reviewed);
   document.body.classList.toggle('locked', reviewed);
   if ($('done').hidden === reviewed) { $('done').hidden = !reviewed; if (reviewed) findNext(); padRows(); centerCur(); }
   paintSel();
   queueSave();
+}
+
+// What the labels on screen started as, before any edits.
+function showOrigin() {
+  const empty = !spans.length && !reviewed && !startedFrom, isDraft = startedFrom && startedFrom !== 'unknown' && !startedFrom.startsWith('pipeline:');
+  $('origin').textContent = empty ? (draft ? `Draft available: ${draft.run}` : '')
+    : 'Started from: ' + (!startedFrom ? 'empty page' : isDraft ? `draft ${startedFrom}`
+      : startedFrom === 'unknown' ? 'not recorded' : "pipeline's cuts");
+  $('origin').classList.toggle('draft', !empty && !!isDraft);
 }
 
 let saveTimer, dirty = false, loaded = false;
@@ -506,7 +579,7 @@ async function save() {
   try {
     const r = await fetch(`/api/label/${encodeURIComponent(EP)}.json`, {
       method: 'PUT', headers: {'Content-Type': 'application/json', 'X-Skipcastify': '1'},
-      body: JSON.stringify({spans, reviewed})});
+      body: JSON.stringify({spans, reviewed, started_from: startedFrom})});
     if (!r.ok) throw new Error((await r.json().catch(() => ({}))).error || r.status);
     dirty = false; $('save').textContent = 'saved';
   } catch (e) { $('save').textContent = 'save failed'; toast('Save failed: ' + e.message); }
@@ -520,14 +593,32 @@ function play(fromMs, toMs) {
   if (!audio) {
     audio = new Audio(`/api/label/${encodeURIComponent(EP)}/audio`);
     audio.addEventListener('timeupdate', onTime);
+    audio.addEventListener('play', syncPlayer);
+    audio.addEventListener('pause', syncPlayer);
   }
   playEnd = toMs ?? null;
   audio.currentTime = fromMs / 1000;
   audio.play().catch(e => toast('Playback failed: ' + e.message));
 }
 let playingRow = -1;
+// The player holds play/pause (with raw audio) and Adjust edges (on a labeled line).
+function syncPlayerVis() {
+  const z = !!edgeSpan();
+  $('pZoom').hidden = !z;
+  $('pPlay').hidden = $('pTime').hidden = !HAS_AUDIO;
+  $('player').hidden = !HAS_AUDIO && !z;
+  document.body.classList.toggle('hasplayer', !$('player').hidden);
+}
+function syncPlayer() {
+  const on = audio && !audio.paused;
+  $('pPlay').textContent = on ? '⏸' : '▶';
+  $('pPlay').setAttribute('aria-label', on ? 'Pause' : 'Play');
+  $('pTime').textContent = audio ? fmt(audio.currentTime * 1000) : '';
+  $('zHear').textContent = on ? '⏸ Stop' : '▶ Hear';
+}
 function onTime() {
   const ms = audio.currentTime * 1000;
+  syncPlayer();
   if (playEnd != null && ms >= playEnd) { audio.pause(); playEnd = null; }
   let i = S.findIndex(r => r.end > ms);
   if (audio.paused) i = -1;
@@ -542,10 +633,119 @@ function togglePlay() {
   const [i, j] = selRange();
   play(S[i].start, i === j ? null : S[j].end);
 }
-function playEdge() {
-  const sp = (lastNudged && spans.includes(lastNudged)) ? lastNudged : spanAtRow(cur);
+// ---------- boundary zoom ----------
+let HAS_WORDS = false, WORDS = null, Z = null;  // Z = {sp, edge (the one ±0.5s and Hear use), ka, kb, drag}
+async function openZoom() {
+  const sp = edgeSpan();
   if (!sp) return toast('No labeled span on this line');
-  const t = Math.abs(S[cur].start - sp.start_ms) <= Math.abs(S[cur].end - sp.end_ms) ? sp.start_ms : sp.end_ms;
+  const near = Math.abs(S[cur].start - sp.start_ms) <= Math.abs(S[cur].end - sp.end_ms) ? 'start' : 'end';
+  Z = {sp, edge: near}; lastNudged = sp;
+  $('zoom').hidden = false; document.body.classList.add('zooming');
+  renderZoom();
+  if (HAS_WORDS && !WORDS) {
+    try {
+      const r = await fetch(`/api/label/${encodeURIComponent(EP)}/words.json`);
+      if (!r.ok) throw new Error(r.status);
+      WORDS = await r.json();
+    } catch (e) { HAS_WORDS = false; toast('Could not load word timings: ' + e.message); }
+    renderZoom();
+  }
+}
+function closeZoom() { Z = null; $('zoom').hidden = true; document.body.classList.remove('zooming'); $('rows').focus(); }
+// These three mirror LabelWords (iOS): keep them in step.
+function firstWordAfter(ms) { const k = WORDS.start.findIndex(t => t >= ms); return k < 0 ? WORDS.word.length : k; }
+// Word runs to show: context around each edge; a long span's middle is hidden.
+function zoomRuns(ka, kb, r = 12) {
+  const n = WORDS.word.length, a = [Math.max(0, ka - r), Math.min(n, ka + r)], b = [Math.max(0, kb - r), Math.min(n, kb + r)];
+  return b[0] - a[1] < 3 ? [[a[0], Math.max(a[1], b[1])]] : [a, b];
+}
+// The edge time for a boundary just before word j.
+function boundaryMs(edge, j) {
+  const {start, end} = WORDS, n = start.length;
+  return edge === 'start' ? (j < n ? start[j] : end[n - 1]) : (j > 0 ? end[j - 1] : start[0]);
+}
+// A tapped word moves whichever edge is fewer words away.
+function tapEdge(i, ks, ke) { return i < ks ? 'start' : i >= ke ? 'end' : i - ks < ke - 1 - i ? 'start' : 'end'; }
+function renderZoom() {
+  if (!Z) return;
+  if (!spans.includes(Z.sp)) {  // undo replaces span objects: follow the one in the same place
+    const old = Z.sp; Z.sp = spans.find(s => s.start_ms < old.end_ms && s.end_ms > old.start_ms);
+    if (!Z.sp) return closeZoom();
+  }
+  const {sp, edge} = Z, at = edge === 'start' ? sp.start_ms : sp.end_ms;
+  const name = LABELS.find(l => l.key === sp.label)?.name || sp.label;
+  $('zLabel').textContent = name;
+  $('zoom').style.setProperty('--zc', COLOR[sp.label]);
+  $('zAt').textContent = `${edge} ${fmt(at)} (${(at / 1000).toFixed(1)}s)`;
+  $('zHear').hidden = !HAS_AUDIO;
+  const box = $('zWords');
+  if (!HAS_WORDS) {
+    $('zHint').textContent = 'No word timings for this episode (transcribed before they were saved). Use ±0.5s.';
+    box.innerHTML = '';
+    return;
+  }
+  if (!WORDS) { $('zHint').textContent = 'Loading words…'; box.innerHTML = ''; return; }
+  if (!Z.drag) {  // rebuilding mid-drag would pull the handle out from under the finger
+    $('zHint').textContent = `Drag the handles to the first and last words of the ${name.toLowerCase()}, or tap a word.`;
+    const ks = firstWordAfter(sp.start_ms), ke = firstWordAfter(sp.end_ms);
+    // Each window stays put while its edge moves within it, so words don't jump.
+    if (Z.ka == null || Math.abs(ks - Z.ka) > 9) Z.ka = ks;
+    if (Z.kb == null || Math.abs(ke - Z.kb) > 9) Z.kb = ke;
+    const parts = [], runs = zoomRuns(Z.ka, Z.kb);
+    runs.forEach(([a, b], r) => {
+      if (r) parts.push(`<span class="gap muted">… ${a - runs[0][1]} words …</span>`);
+      for (let i = a; i < b; i++)
+        parts.push(`<button class="w" data-i="${i}" title="${fmt(WORDS.start[i])}">${esc(WORDS.word[i])}</button>`);
+    });
+    parts.push('<span class="hd s" data-edge="start" aria-label="start handle"></span><span class="hd e" data-edge="end" aria-label="end handle"></span>');
+    box.innerHTML = parts.join('');
+  }
+  paintZoom();
+  if (!Z.drag) box.querySelector('.hd.on')?.scrollIntoView({block: 'nearest'});
+  document.body.style.setProperty('--zoomh', $('zoom').offsetHeight + 'px');
+}
+// Tint the span's words and put each handle in the gap at its edge.
+function paintZoom() {
+  const {sp} = Z, box = $('zWords'), {start, end} = WORDS, n = start.length;
+  for (const w of box.querySelectorAll('.w')) {
+    const i = +w.dataset.i, mid = (start[i] + end[i]) / 2;
+    w.classList.toggle('in', mid > sp.start_ms && mid < sp.end_ms);
+  }
+  const ks = firstWordAfter(sp.start_ms), ke = firstWordAfter(sp.end_ms);
+  for (const [cls, k, edge] of [['s', ks, 'start'], ['e', ke, 'end']]) {
+    const h = box.querySelector('.hd.' + cls), before = box.querySelector(`.w[data-i="${k}"]`), after = box.querySelector(`.w[data-i="${k - 1}"]`);
+    h.classList.toggle('on', Z.edge === edge);
+    // Start sits before its first word; end after its last (so they don't share a gap).
+    const ref = (edge === 'start' ? before || after : after || before);
+    h.hidden = !ref;
+    if (!ref) continue;
+    const x = ref === before ? ref.offsetLeft - 3 : ref.offsetLeft + ref.offsetWidth + 3;
+    Object.assign(h.style, {left: x + 'px', top: ref.offsetTop + 'px', height: ref.offsetHeight + 'px'});
+  }
+}
+// The gap nearest the pointer, as the index of the word after it; null off the words.
+function gapAt(x, y) {
+  let best = null, dist = Infinity;
+  for (const w of $('zWords').querySelectorAll('.w')) {
+    const r = w.getBoundingClientRect();
+    if (y < r.top - 3 || y > r.bottom + 3) continue;
+    const d = x < r.left ? r.left - x : x > r.right ? x - r.right : 0;
+    if (d < dist) { dist = d; best = +w.dataset.i + (x > (r.left + r.right) / 2 ? 1 : 0); }
+  }
+  return best;
+}
+function esc(t) { return t.replace(/[&<>"]/g, c => ({'&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;'})[c]); }
+function zoomWord(i) {
+  if (!Z) return;
+  Z.edge = tapEdge(i, firstWordAfter(Z.sp.start_ms), firstWordAfter(Z.sp.end_ms));
+  moveEdge(Z.sp, Z.edge, Z.edge === 'start' ? WORDS.start[i] : WORDS.end[i]);
+}
+function edgeSpan() { return (lastNudged && spans.includes(lastNudged)) ? lastNudged : spanAtRow(cur); }
+function playEdge() {
+  const sp = Z ? Z.sp : edgeSpan();
+  if (!sp) return toast('No labeled span on this line');
+  const near = Math.abs(S[cur].start - sp.start_ms) <= Math.abs(S[cur].end - sp.end_ms) ? 'start' : 'end';
+  const t = (Z ? Z.edge : near) === 'start' ? sp.start_ms : sp.end_ms;
   play(Math.max(0, t - 2500), t + 2500);
 }
 
@@ -596,11 +796,19 @@ function nextMatch(d) {
 function prefill() {
   if (locked()) return;
   if (!PRED_N) return toast('No pipeline cuts for this episode');
-  if (spans.length && !confirm('Replace your labels with the pipeline\'s cuts? (undo with u)')) return;
+  if (spans.length && !confirm('Replace your labels with the pipeline\'s cuts? (Undo brings them back.)')) return;
   snapshot();
-  spans = [];
+  spans = []; startedFrom = `pipeline:${predictedAt}`;
   S.forEach((r, i) => { if (predCut[i]) setRange(r.start, r.end, 'ad'); });
   changed();
+}
+function loadDraft() {
+  if (locked()) return;
+  if (!draft) return toast('No draft for this episode');
+  if (spans.length && !confirm('Replace your labels with the draft? (Undo brings them back.)')) return;
+  snapshot();
+  spans = draft.spans.map(s => ({...s})); startedFrom = draft.run;
+  tidySpans(); changed();
 }
 function setPred(v) {
   showPred = v; store('label.pred', v ? '1' : '0');
@@ -630,17 +838,19 @@ async function editor() {
   const d = await (await fetch(`/api/label/${encodeURIComponent(EP)}.json`)).json();
   FEED = d.feed;
   if (d.cut_labels) CUT = d.cut_labels;
-  S = d.segments; spans = d.spans; reviewed = d.reviewed; HAS_AUDIO = d.has_audio; PRED_N = d.predictions.length;
+  S = d.segments; spans = d.spans; reviewed = d.reviewed; HAS_AUDIO = d.has_audio; HAS_WORDS = !!d.has_words;
+  PRED_N = d.predictions.length; predictedAt = d.predicted_at; draft = d.draft; startedFrom = d.started_from;
   dur = Math.max(1, ...S.map(r => r.end));
-  SPOKEN = union(S.map(r => [r.start, r.end]));
-  // The pipeline cuts every whole line a predicted span touches.
-  predCut = S.map(r => d.predictions.some(p => r.start < p.end_ms && r.end > p.start_ms));
+  SPOKEN = union(S.filter(r => !r.blank).map(r => [r.start, r.end]));
+  // The pipeline cuts every whole line a predicted span touches, and a blank only from inside a span.
+  predCut = S.map(r => d.predictions.some(p => r.blank ? p.start_ms <= r.start && p.end_ms >= r.end
+    : r.start < p.end_ms && r.end > p.start_ms));
   $('legend').innerHTML = LABELS.map(l => `<span class="chip" data-l="${l.key}"><i style="background:var(--${l.key})"></i>${l.name} <kbd>${l.n}</kbd></span>`).join('')
     + `<span class="chip" data-l=""><i style="background:transparent;border:1px solid var(--line)"></i>Content <kbd>0</kbd></span>`
     + `<span class="chip" style="cursor:default"><i style="background:var(--cut)"></i>pipeline cut</span>`
     + (HAS_AUDIO ? '' : '<span class="muted" style="font-size:12px">no raw audio</span>')
-    + '<span id="stats"></span>';
-  $('bFill').disabled = !PRED_N;
+    + '<span id="origin" class="muted" title="What these labels started as"></span><span id="stats"></span>';
+  $('bFill').disabled = !PRED_N; $('bDraft').disabled = !draft;
   render(); setPred(showPred); changed(); padRows(); centerCur();
   loaded = true; $('save').textContent = d.spans.length || d.reviewed ? 'saved' : '';
   if (tidySpans()) { changed(); toast('Cleaned up leftover label slivers between lines'); }
@@ -695,10 +905,40 @@ function bindEditor() {
   $('legend').addEventListener('click', e => { const c = e.target.closest('.chip[data-l]'); if (c) applyLabel(c.dataset.l || null); });
   $('bPred').onclick = () => setPred(!showPred);
   $('bFill').onclick = prefill;
+  $('bDraft').onclick = loadDraft;
   for (const id of ['back', 'doneNext'])
     $(id).addEventListener('click', e => { e.preventDefault(); go($(id).href); });
   $('bRev').onclick = () => { snapshot(); reviewed = !reviewed; changed(); };
+  $('bUndo').onclick = e => { e.currentTarget.blur(); restore(undo, redo); };
   $('bHelp').onclick = () => $('help').classList.add('show');
+  // blur, or a later space keypress would also "click" the focused button
+  $('pPlay').onclick = e => { e.currentTarget.blur(); togglePlay(); };
+  $('pZoom').onclick = e => { e.currentTarget.blur(); openZoom(); };
+  $('zClose').onclick = closeZoom;
+  $('zHear').onclick = e => {
+    e.currentTarget.blur();
+    if (audio && !audio.paused) { audio.pause(); onTime(); } else playEdge();
+  };
+  for (const [id, d] of [['zEarlier', -500], ['zLater', 500]])
+    $(id).onclick = e => { e.currentTarget.blur(); if (Z) moveEdge(Z.sp, Z.edge, (Z.edge === 'start' ? Z.sp.start_ms : Z.sp.end_ms) + d); };
+  $('zWords').addEventListener('click', e => { const w = e.target.closest('.w'); if (w) { w.blur(); zoomWord(+w.dataset.i); } });
+  $('zWords').addEventListener('pointerdown', e => {
+    const h = e.target.closest('.hd');
+    if (!h || !Z || locked()) return;
+    e.preventDefault(); h.setPointerCapture(e.pointerId);
+    Z.edge = h.dataset.edge; Z.drag = {moved: false}; renderZoom();
+  });
+  $('zWords').addEventListener('pointermove', e => {
+    if (!Z?.drag) return;
+    const j = gapAt(e.clientX, e.clientY);
+    if (j == null) return;
+    const ms = boundaryMs(Z.edge, j);
+    if (ms === (Z.edge === 'start' ? Z.sp.start_ms : Z.sp.end_ms)) return;
+    moveEdge(Z.sp, Z.edge, ms, !Z.drag.moved);  // one undo step per drag
+    Z.drag.moved = true;
+  });
+  for (const t of ['pointerup', 'pointercancel'])
+    $('zWords').addEventListener(t, () => { if (Z?.drag) { Z.drag = null; renderZoom(); } });
   $('help').onclick = () => $('help').classList.remove('show');
   $('find').addEventListener('input', runFind);
   $('find').addEventListener('keydown', e => {
@@ -737,9 +977,11 @@ function bindEditor() {
     else if (k === '>') nudge('end', 500);
     else if (k === ' ') togglePlay();
     else if (k === 'e') playEdge();
+    else if (k === 'z') Z ? closeZoom() : openZoom();
     else if (k === 'u') restore(undo, redo);
     else if (k === 'p') setPred(!showPred);
     else if (k === 'P') prefill();
+    else if (k === 'D') loadDraft();
     else if (k === 'R') { snapshot(); reviewed = !reviewed; changed(); toast(reviewed ? 'Marked reviewed' : 'Unmarked'); }
     else if (k === '/') { $('find').style.display = 'inline-block'; $('find').focus(); $('find').select(); }
     else if (k === 'n') nextMatch(1);
@@ -747,6 +989,7 @@ function bindEditor() {
     else if (k === '?') $('help').classList.add('show');
     else if (k === 'b') go($('back').href);
     else if (k === 'Enter' && reviewed && nextEp) go($('doneNext').href);
+    else if (k === 'Escape' && Z) closeZoom();
     else if (k === 'Escape') { anchor = cur; paintSel(); }
     else handled = false;
     if (handled) e.preventDefault();
