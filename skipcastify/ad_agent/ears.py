@@ -15,6 +15,7 @@ SAMPLE_RATE = 16_000
 MODEL = "small"
 WORKERS = 2
 THREADS = 3
+ANSWER_WITHIN_S = 300
 
 Word = tuple[float, float, str]
 
@@ -69,8 +70,10 @@ def serve(ears, path: Path):
             path.unlink(missing_ok=True)
 
 
-def ask(path, mp3, start_s: float, end_s: float) -> list[Word]:
+def ask(path, mp3, start_s: float, end_s: float, within_s: float = ANSWER_WITHIN_S) -> list[Word]:
+    """Raises TimeoutError when no answer comes: a stuck server still accepts connections."""
     with socket.socket(socket.AF_UNIX) as s:
+        s.settimeout(within_s)
         s.connect(str(path))
         s.sendall(json.dumps([str(mp3), start_s, end_s]).encode() + b"\n")
         return [tuple(w) for w in json.loads(s.makefile().read())]

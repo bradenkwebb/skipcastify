@@ -2,6 +2,9 @@
 
 import json
 import subprocess
+import threading
+import time
+from pathlib import Path
 
 import numpy as np
 import pytest
@@ -82,8 +85,9 @@ def work(tmp_path):
     return w
 
 
-def _label(work, run, tmp_path):
-    return session.label("ep", tmp_path / "ep.mp3", [], work, hidden=[tmp_path / "labels"], hearer=FakeEars(), run=run)
+def _label(work, run, tmp_path, hearer=None, **options):
+    return session.label("ep", tmp_path / "ep.mp3", [], work, hidden=[tmp_path / "labels"],
+                         hearer=hearer or FakeEars(), run=run, **options)
 
 
 def _spans(box, **changes):
@@ -123,6 +127,22 @@ def test_a_session_that_saves_nothing_is_a_failure_not_an_empty_answer(work, tmp
         _label(work, lambda box, log: None, tmp_path)
 
 
+def test_an_answer_saved_after_listening_got_stuck_is_not_used(work, tmp_path):
+    release = threading.Event()
+
+    class StuckEars:
+        def hear(self, mp3, a, b):
+            release.wait(10)
+            return []
+
+    try:
+        with pytest.raises(session.SessionFailed, match="listening stopped working"):
+            _label(work, lambda box, log: (box / "result.json").write_text("[]"), tmp_path,
+                   hearer=StuckEars(), listen_within_s=0.2)
+    finally:
+        release.set()
+
+
 def test_the_session_cannot_read_the_repo_or_labels(work, tmp_path):
     seen = {}
 
@@ -151,3 +171,19 @@ def test_the_socket_goes_away_with_the_server(tmp_path):
     with ears.serve(FakeEars(), path):
         assert ears.ask(path, "ep.mp3", 0, 10) == [(9.0, 9.4, "Right.")]
     assert not path.exists()
+
+
+def test_a_session_over_its_time_limit_is_stopped_with_everything_it_started(work, tmp_path, monkeypatch):
+    fake = tmp_path / "bin" / "claude"
+    fake.parent.mkdir()
+    fake.write_text("#!/bin/sh\nsleep 60 &\necho $!\nwait\n")
+    fake.chmod(0o755)
+    monkeypatch.setenv("PATH", f"{fake.parent}:/usr/bin:/bin")
+    monkeypatch.setattr(session, "TIMEOUT_S", 1)
+    with pytest.raises(session.SessionFailed, match="time limit"):
+        _label(work, session._run_claude, tmp_path)
+    child = Path("/proc") / work.log("ep").read_text().strip() / "stat"
+    deadline = time.monotonic() + 5
+    while child.exists() and child.read_text().split()[2] != "Z" and time.monotonic() < deadline:
+        time.sleep(0.05)
+    assert not child.exists() or child.read_text().split()[2] == "Z"

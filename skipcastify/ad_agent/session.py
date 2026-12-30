@@ -1,11 +1,13 @@
 """Run one fresh, isolated Claude session that labels one episode."""
 
+import contextlib
 import hashlib
 import json
 import logging
 import os
 import shlex
 import shutil
+import signal
 import subprocess
 import sys
 from collections.abc import Callable
@@ -85,16 +87,25 @@ def _environment() -> dict[str, str]:
 def _run_claude(box: Path, log: Path) -> None:
     log.parent.mkdir(parents=True, exist_ok=True)
     with open(log, "w") as out:
-        subprocess.run(
+        process = subprocess.Popen(
             ["claude", "-p", PROMPT, "--model", MODEL, "--effort", EFFORT, "--setting-sources", "project",
              "--strict-mcp-config", "--permission-mode", "default", "--allowedTools", ",".join(ALLOWED),
              "--tools", "Bash,Read,Write,Edit,Skill", "--output-format", "stream-json", "--verbose"],
             cwd=box, env=_environment(), stdin=subprocess.DEVNULL, stdout=out, stderr=subprocess.STDOUT,
-            timeout=TIMEOUT_S, check=False)
+            start_new_session=True)
+        try:
+            process.wait(TIMEOUT_S)
+        except subprocess.TimeoutExpired as e:
+            raise SessionFailed(f"over the {TIMEOUT_S} s time limit; see {log}") from e
+        finally:
+            with contextlib.suppress(ProcessLookupError):
+                os.killpg(process.pid, signal.SIGKILL)
+            process.wait()
 
 
 def label(name: str, mp3: Path, words: list, work: Workspace, hidden: list[Path],
-          hearer=None, run: Callable[[Path, Path], None] = _run_claude) -> list[dict]:
+          hearer=None, run: Callable[[Path, Path], None] = _run_claude,
+          listen_within_s: float = ears.ANSWER_WITHIN_S) -> list[dict]:
     """Spans with start and end in seconds. `words` are (start_s, end_s, text); `hidden` is off limits to the session."""
     folder, box = work.reading(name), work.box(name)
     folder.mkdir(parents=True, exist_ok=True)
@@ -104,6 +115,10 @@ def label(name: str, mp3: Path, words: list, work: Workspace, hidden: list[Path]
             reading.prepare(mp3, words, folder, lambda a, b: hearer.hear(mp3, a, b))
         _fill_box(box, folder, work.socket, [REPO, *hidden])
         run(box, work.log(name))
+        try:
+            ears.ask(work.socket, mp3, 0, 1, listen_within_s)
+        except (OSError, ValueError) as e:
+            raise SessionFailed(f"listening stopped working during {name}, so its answer can't be trusted") from e
     result = box / "result.json"
     if not result.exists():
         raise SessionFailed(f"no answer for {name}; see {work.log(name)}")
