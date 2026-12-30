@@ -50,7 +50,7 @@ class TranscriptCache:
         return self.cache_dir / f"{episode_name}_transcript.sha256"
 
     @staticmethod
-    def _hash_file(path) -> str | None:
+    def hash_file(path) -> str | None:
         """SHA-256 of a file's bytes, or None if it can't be read."""
         try:
             h = hashlib.sha256()
@@ -72,7 +72,7 @@ class TranscriptCache:
             return None
 
     def _save_source_hash(self, episode_name: str, source_path) -> None:
-        digest = self._hash_file(source_path)
+        digest = self.hash_file(source_path)
         if digest is not None:
             self._source_hash_path(episode_name).write_text(digest)
     
@@ -95,7 +95,7 @@ class TranscriptCache:
 
         if source_path is not None:
             stored = self._load_source_hash(episode_name)
-            current = self._hash_file(source_path)
+            current = self.hash_file(source_path)
             if stored is None or current is None or stored != current:
                 logger.info(
                     f"Cached transcript for {episode_name} does not match current audio; ignoring cache"
