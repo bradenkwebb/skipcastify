@@ -171,6 +171,11 @@ def _audio_sha256(data_dir, name: str) -> str | None:
         return None
 
 
+def has_labels(data_dir, name: str) -> bool:
+    """Whether anyone, person or agent, has labeled this episode."""
+    return label_path(data_dir, name).exists() or bool(_draft_paths(data_dir, name))
+
+
 def latest_draft(data_dir, name: str) -> dict | None:
     """Newest draft timed to the current audio, as {run, spans}."""
     audio, found = _audio_sha256(data_dir, name), []

@@ -305,7 +305,7 @@ Raw episodes live in `data/podcasts/raw/<slug>/`. Processed episodes go to `data
 
 - When total audio exceeds `STORAGE_HIGH_WATER_GB`, the oldest files are deleted until usage drops below `STORAGE_LOW_WATER_GB`
 - Raw files are deleted first when a processed counterpart exists
-- Raw audio of hand-labeled episodes is never deleted: the spans in
+- Raw audio of episodes labeled by hand or by an agent is never deleted: the spans in
   `data/labels/ground_truth/` are timed to that exact file
 - Files under `data/samples/` are excluded from the retention policy
 

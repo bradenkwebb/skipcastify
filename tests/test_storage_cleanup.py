@@ -18,12 +18,13 @@ def mp3(path, size=1000):
     return path
 
 
-def test_labeled_raw_audio_survives_cleanup(pipeline, tmp_path):
+@pytest.mark.parametrize("kind", ["ground_truth", "drafts/some-run"])
+def test_labeled_raw_audio_survives_cleanup(pipeline, tmp_path, kind):
     raw, done = tmp_path / "podcasts" / "raw" / "show", tmp_path / "podcasts" / "processed" / "show"
     labeled = mp3(raw / "show-ep_1.mp3")
     unlabeled = mp3(raw / "show-ep_2.mp3")
     processed = [mp3(done / "show-ep_1.mp3"), mp3(done / "show-ep_2.mp3")]
-    labels = tmp_path / "labels" / "ground_truth"
+    labels = tmp_path / "labels" / kind
     labels.mkdir(parents=True)
     (labels / "show-ep_1_labels.json").write_text("{}")
 
