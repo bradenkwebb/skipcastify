@@ -1,11 +1,13 @@
 """Run one fresh, isolated Claude session that labels one episode."""
 
+import contextlib
 import hashlib
 import json
 import logging
 import os
 import shlex
 import shutil
+import signal
 import subprocess
 import sys
 from collections.abc import Callable
@@ -85,12 +87,20 @@ def _environment() -> dict[str, str]:
 def _run_claude(box: Path, log: Path) -> None:
     log.parent.mkdir(parents=True, exist_ok=True)
     with open(log, "w") as out:
-        subprocess.run(
+        process = subprocess.Popen(
             ["claude", "-p", PROMPT, "--model", MODEL, "--effort", EFFORT, "--setting-sources", "project",
              "--strict-mcp-config", "--permission-mode", "default", "--allowedTools", ",".join(ALLOWED),
              "--tools", "Bash,Read,Write,Edit,Skill", "--output-format", "stream-json", "--verbose"],
             cwd=box, env=_environment(), stdin=subprocess.DEVNULL, stdout=out, stderr=subprocess.STDOUT,
-            timeout=TIMEOUT_S, check=False)
+            start_new_session=True)
+        try:
+            process.wait(TIMEOUT_S)
+        except subprocess.TimeoutExpired as e:
+            raise SessionFailed(f"over the {TIMEOUT_S} s time limit; see {log}") from e
+        finally:
+            with contextlib.suppress(ProcessLookupError):
+                os.killpg(process.pid, signal.SIGKILL)
+            process.wait()
 
 
 def label(name: str, mp3: Path, words: list, work: Workspace, hidden: list[Path],
