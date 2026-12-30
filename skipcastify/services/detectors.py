@@ -31,6 +31,10 @@ AD_TYPES = (ContentType.ADVERTISEMENT, ContentType.SPONSOR)
 DEFAULT_PROMPT_PATH = os.path.join(os.path.dirname(__file__), '..', 'llm_prompts', 'identify_ads_prompt.txt')
 
 
+class StillWaiting(Exception):
+    """A detector is working on it: process the episode again later."""
+
+
 @dataclass
 class Episode:
     """What a detector gets to work from."""
@@ -55,7 +59,7 @@ class Detector(Protocol):
     exact_edges: bool  # False: a span's edges are approximate, so cut whole transcript segments
 
     def find(self, episode: Episode) -> list[dict]:
-        """Every labeled span; [] means no ads. Raises when it has no answer."""
+        """Every labeled span; [] means no ads. Raises StillWaiting if one is coming, anything else if not."""
         ...
 
     def finish(self, spans: list[dict], episode: Episode) -> list[dict]:
@@ -348,11 +352,24 @@ class HeuristicDetector:
 DETECTORS: tuple[Detector, ...] = (LLMDetector(), HeuristicDetector())
 
 
+def configured(data_dir) -> tuple[Detector, ...]:
+    """The detectors named in AD_DETECTORS, in order."""
+    from skipcastify.ad_agent.detector import AgentDetector
+
+    known = {d.name: d for d in (*DETECTORS, AgentDetector(data_dir))}
+    names = [n.strip() for n in (os.environ.get("AD_DETECTORS") or "llm,heuristic").split(",") if n.strip()]
+    if unknown := [n for n in names if n not in known]:
+        raise ValueError(f"AD_DETECTORS: unknown {unknown}, expected some of {sorted(known)}")
+    return tuple(known[n] for n in names)
+
+
 def detect(episode: Episode, detectors: Sequence[Detector] = DETECTORS, apply_policy: bool = True) -> Detection:
     """The first answer in order; an empty answer counts, only an exception moves on."""
     for detector in detectors:
         try:
             found = detector.find(episode)
+        except StillWaiting:
+            raise
         except Exception as e:
             logger.warning(f"Detector {detector.name} failed: {e}")
             continue

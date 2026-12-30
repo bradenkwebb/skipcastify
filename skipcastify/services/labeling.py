@@ -179,13 +179,15 @@ def has_labels(data_dir, name: str) -> bool:
 def training_labels(data_dir, name: str) -> dict | None:
     """The labels to learn from, as {source, spans, audio_sha256}: yours once reviewed, else the newest draft.
 
-    Never the pipeline's own cuts. The hash is None for labels saved before hashes were recorded.
+    Never the pipeline's own cuts, or a draft two agents disagreed about. The hash is None for labels saved before hashes were recorded.
     """
     labels = _read_labels(data_dir, name) or {}
     if labels.get("reviewed"):
         return {"source": "reviewed", "spans": clean_spans(labels["spans"]), "audio_sha256": labels.get("audio_sha256")}
-    draft = _newest_draft(data_dir, name)
-    return draft and {"source": draft["run"], "spans": draft["spans"], "audio_sha256": draft["audio_sha256"]}
+    draft = newest_draft(data_dir, name)
+    if draft is None or draft["disputed"]:
+        return None
+    return {"source": draft["run"], "spans": draft["spans"], "audio_sha256": draft["audio_sha256"]}
 
 
 def save_draft(data_dir, name: str, run: str, spans: list[dict], audio_sha256: str, **about) -> Path:
@@ -211,24 +213,26 @@ def save_draft(data_dir, name: str, run: str, spans: list[dict], audio_sha256: s
 
 def latest_draft(data_dir, name: str) -> dict | None:
     """Newest draft timed to the current audio, as {run, spans}."""
-    draft = _newest_draft(data_dir, name)
+    draft = newest_draft(data_dir, name)
     return draft and {"run": draft["run"], "spans": draft["spans"]}
 
 
-def _newest_draft(data_dir, name: str) -> dict | None:
+def newest_draft(data_dir, name: str) -> dict | None:
+    """Like latest_draft, with the audio's hash and whether two agents disagreed about it."""
     audio, found = _audio_sha256(data_dir, name), []
     for run, path in _draft_paths(data_dir, name).items():
         try:
             doc = json.loads(path.read_text(encoding="utf-8"))
             if audio and doc.get("audio_sha256") != audio:
                 continue
-            found.append((doc["created"], run, clean_spans(doc["spans"]), doc.get("audio_sha256")))
+            found.append((doc["created"], run, clean_spans(doc["spans"]), doc.get("audio_sha256"),
+                          bool(doc.get("disputed"))))
         except (OSError, ValueError, KeyError, AttributeError):
             logger.warning("Skipping unreadable draft %s", path)
     if not found:
         return None
-    _, run, spans, sha256 = max(found, key=lambda d: d[:2])
-    return {"run": run, "spans": spans, "audio_sha256": sha256}
+    _, run, spans, sha256, disputed = max(found, key=lambda d: d[:2])
+    return {"run": run, "spans": spans, "audio_sha256": sha256, "disputed": disputed}
 
 
 def _fill_blanks(segments: list[dict], end_ms: int) -> list[dict]:

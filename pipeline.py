@@ -8,7 +8,9 @@ from urllib.parse import urlparse
 
 from dotenv import load_dotenv
 
+from skipcastify.ad_agent.requests import Requests
 from skipcastify.services.audio_processor import AudioProcessor
+from skipcastify.services.detectors import StillWaiting
 from skipcastify.services.download_episode import EpisodeDownloader
 from skipcastify.services.generate_feeds import FeedManager
 from skipcastify.services.labeling import has_labels
@@ -194,12 +196,16 @@ class Pipeline:
             if self.processing_enabled:
                 state_manager = StateManager(self.data_dir)
                 cooldown_s = int(os.environ.get("EPISODE_COOLDOWN_S", "120"))
+                agent_requests = Requests(self.data_dir)
                 logger.info("Processing episodes")
                 first = True
                 for episode_fpath in state_manager.get_unprocessed_episodes():
                     slug = Path(episode_fpath).parent.name
                     if self.process_slugs and slug not in self.process_slugs:
                         logger.debug(f"Skipping {slug} (not in PROCESS_SLUGS)")
+                        continue
+                    if agent_requests.waiting(Path(episode_fpath).stem):
+                        logger.info(f"Waiting for the agent: {Path(episode_fpath).name}")
                         continue
                     if not first and cooldown_s > 0:
                         logger.info(f"Cooling down {cooldown_s}s before next episode")
@@ -216,7 +222,12 @@ class Pipeline:
                                           "Episode keeps failing",
                                           f"{slug}/{Path(episode_fpath).name} is on attempt "
                                           f"{MAX_ATTEMPTS}; it will be skipped if this run fails too.")
-                    self.processor.process(episode_fpath, state_manager)
+                    try:
+                        self.processor.process(episode_fpath, state_manager)
+                    except StillWaiting:
+                        logger.info(f"Asked the agent about {Path(episode_fpath).name}")
+                        state_manager.finish_attempt(episode_fpath)
+                        continue
                     state_manager.finish_attempt(episode_fpath)
                     self.run_record.processed.append(
                         {"feed": slug, "episode": Path(episode_fpath).stem})

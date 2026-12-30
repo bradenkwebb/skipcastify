@@ -26,6 +26,7 @@ from dotenv import load_dotenv
 load_dotenv()
 
 from skipcastify.services.audio_processor import AudioProcessor
+from skipcastify.services.detectors import StillWaiting
 from skipcastify.services.state_manager import StateManager
 from skipcastify.utils.lock import pipeline_lock
 from skipcastify.utils.logger import setup_logging
@@ -84,7 +85,10 @@ def main():
             if not path.exists():  # retention may have removed it meanwhile
                 logger.warning("%s is gone; skipping", path)
                 continue
-            processor.process(str(path), state)
+            try:
+                processor.process(str(path), state)
+            except StillWaiting:
+                logger.info("The agent is labeling %s; the pipeline will finish it", path.name)
 
     logger.info("Done. Processed %d episode(s).", len(paths))
 

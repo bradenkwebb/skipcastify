@@ -1,0 +1,10 @@
+[Unit]
+Description=Label waiting episodes, checking every 5 minutes
+
+[Timer]
+OnBootSec=6min
+OnUnitInactiveSec=5min
+AccuracySec=30s
+
+[Install]
+WantedBy=timers.target
