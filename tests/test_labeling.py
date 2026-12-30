@@ -244,6 +244,28 @@ def test_draft_of_other_audio_or_broken_is_not_offered(data):
     assert load(c)['draft']['run'] == 'claude-2026-12-22'
 
 
+ANSWER = {'label': 'ad', 'start': 0.0, 'end': 9.0004, 'start_how': 'file', 'end_how': 'join', 'what': 'Acme', 'note': ''}
+
+
+def test_an_agents_answer_becomes_a_draft_not_a_review(data):
+    c, tmp = data
+    path = labeling.save_draft(tmp, EP, 'claude-abc123', [ANSWER], 'aaa', actor='claude')
+    doc = json.loads(path.read_text())
+    assert (doc['actor'], doc['audio_sha256'], 'reviewed' in doc) == ('claude', 'aaa', False)
+    assert doc['spans'] == [{**AD[0], 'edges': ['file', 'join'], 'what': 'Acme', 'note': ''}]
+    assert load(c)['draft'] == {'run': 'claude-abc123', 'spans': AD}
+    assert load(c)['reviewed'] is False
+
+
+@pytest.mark.parametrize('run, span', [('../ground_truth', ANSWER), ('ok', {**ANSWER, 'end': 0}),
+                                       ('ok', {**ANSWER, 'label': 'music'})])
+def test_a_bad_answer_is_not_saved(data, run, span):
+    _, tmp = data
+    with pytest.raises(ValueError):
+        labeling.save_draft(tmp, EP, run, [span], 'aaa')
+    assert not (tmp / 'labels').exists()
+
+
 def blanks(tmp):
     return [(s['start'], s['end']) for s in labeling.load_episode(tmp, EP)['segments'] if s.get('blank')]
 
