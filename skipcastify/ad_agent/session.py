@@ -94,7 +94,8 @@ def _run_claude(box: Path, log: Path) -> None:
 
 
 def label(name: str, mp3: Path, words: list, work: Workspace, hidden: list[Path],
-          hearer=None, run: Callable[[Path, Path], None] = _run_claude) -> list[dict]:
+          hearer=None, run: Callable[[Path, Path], None] = _run_claude,
+          listen_within_s: float = ears.ANSWER_WITHIN_S) -> list[dict]:
     """Spans with start and end in seconds. `words` are (start_s, end_s, text); `hidden` is off limits to the session."""
     folder, box = work.reading(name), work.box(name)
     folder.mkdir(parents=True, exist_ok=True)
@@ -104,6 +105,10 @@ def label(name: str, mp3: Path, words: list, work: Workspace, hidden: list[Path]
             reading.prepare(mp3, words, folder, lambda a, b: hearer.hear(mp3, a, b))
         _fill_box(box, folder, work.socket, [REPO, *hidden])
         run(box, work.log(name))
+        try:
+            ears.ask(work.socket, mp3, 0, 1, listen_within_s)
+        except (OSError, ValueError) as e:
+            raise SessionFailed(f"listening stopped working during {name}, so its answer can't be trusted") from e
     result = box / "result.json"
     if not result.exists():
         raise SessionFailed(f"no answer for {name}; see {work.log(name)}")

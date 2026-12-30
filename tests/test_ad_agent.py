@@ -2,6 +2,7 @@
 
 import json
 import subprocess
+import threading
 
 import numpy as np
 import pytest
@@ -82,8 +83,9 @@ def work(tmp_path):
     return w
 
 
-def _label(work, run, tmp_path):
-    return session.label("ep", tmp_path / "ep.mp3", [], work, hidden=[tmp_path / "labels"], hearer=FakeEars(), run=run)
+def _label(work, run, tmp_path, hearer=None, **options):
+    return session.label("ep", tmp_path / "ep.mp3", [], work, hidden=[tmp_path / "labels"],
+                         hearer=hearer or FakeEars(), run=run, **options)
 
 
 def _spans(box, **changes):
@@ -121,6 +123,22 @@ def test_a_change_after_the_check_must_be_checked_again(work, tmp_path):
 def test_a_session_that_saves_nothing_is_a_failure_not_an_empty_answer(work, tmp_path):
     with pytest.raises(session.SessionFailed, match="no answer for ep"):
         _label(work, lambda box, log: None, tmp_path)
+
+
+def test_an_answer_saved_after_listening_got_stuck_is_not_used(work, tmp_path):
+    release = threading.Event()
+
+    class StuckEars:
+        def hear(self, mp3, a, b):
+            release.wait(10)
+            return []
+
+    try:
+        with pytest.raises(session.SessionFailed, match="listening stopped working"):
+            _label(work, lambda box, log: (box / "result.json").write_text("[]"), tmp_path,
+                   hearer=StuckEars(), listen_within_s=0.2)
+    finally:
+        release.set()
 
 
 def test_the_session_cannot_read_the_repo_or_labels(work, tmp_path):
