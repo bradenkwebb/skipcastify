@@ -15,12 +15,8 @@ Example:
     python scripts/annotate_ads.py philosophize-this-episode_237_the_stoics_are_wrong_-_nietzsche_schopenhauer
 """
 
-import sys
-from pathlib import Path
-
-sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-
 import logging
+import sys
 
 from skipcastify.services.ground_truth import GroundTruthLabel, GroundTruthStore
 from skipcastify.services.transcript_cache import TranscriptCache

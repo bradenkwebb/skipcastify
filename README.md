@@ -272,6 +272,27 @@ uv run python scripts/eval_ads.py --runs 3
 uv run python scripts/eval_ads.py --prompt old.txt --prompt new.txt --runs 4
 ```
 
+Machine-written drafts live apart from ground truth, in
+`data/labels/drafts/<run>/<episode>_labels.json`, one folder per run (such as
+`claude-opus-5-6-2026-12-22`), and are never edited. Each holds `method`,
+`actor`, `evidence`, `guidelines`, `created`, `audio_sha256` and `spans`.
+**Start from draft** on `/label` copies the newest one that matches the audio, and the page shows what the labels
+started from.
+
+A label file's `started_from` says what its spans began as:
+
+| `started_from` | meaning |
+|---|---|
+| `null` | an empty page (the pipeline's cuts may still have been visible) |
+| a run name | that run's draft |
+| `pipeline:<time>` | the pipeline's cuts from that run |
+| `unknown` or absent | saved before this was recorded, or by a client that doesn't send it |
+
+`reviewed` means a person approved the labels, whatever they started from.
+
+`labeling.training_labels()` picks the labels to learn from: reviewed labels first, then the newest draft that
+matches the audio. The pipeline's own cuts are never used.
+
 Results go to `data/evals/<timestamp>/`, outside the dashboard's view.
 
 **One measured answer is not the answer.** The model is non-deterministic at
@@ -287,8 +308,8 @@ Raw episodes live in `data/podcasts/raw/<slug>/`. Processed episodes go to `data
 
 - When total audio exceeds `STORAGE_HIGH_WATER_GB`, the oldest files are deleted until usage drops below `STORAGE_LOW_WATER_GB`
 - Raw files are deleted first when a processed counterpart exists
-- Raw audio of hand-labeled episodes is never deleted: the spans in
-  `data/labels/ground_truth/` are timed to that exact file
+- Raw audio of episodes labeled by hand or by an agent is never deleted: the spans in
+  `data/labels/` are timed to that exact file
 - Files under `data/samples/` are excluded from the retention policy
 
 ## Testing

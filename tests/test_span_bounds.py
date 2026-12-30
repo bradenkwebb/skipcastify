@@ -11,7 +11,8 @@ from unittest.mock import MagicMock, patch
 import pytest
 
 from skipcastify.services import section_processor
-from skipcastify.services.audio_processor import AudioProcessor, Segment
+from skipcastify.services.audio_processor import Segment
+from skipcastify.services.detectors import LLMDetector
 
 # 8 minutes of speech: one 10-minute section, so one refinement pass.
 ONE_SECTION = [Segment(start=i * 60_000, end=(i + 1) * 60_000, text=f"line {i}")
@@ -23,14 +24,13 @@ THREE_SECTIONS = [Segment(start=i * 60_000, end=(i + 1) * 60_000, text=f"line {i
 
 def _refine(tmp_path, spans, reply, segments=ONE_SECTION):
     """Run stage 2 with one canned LLM reply and return the resulting spans."""
-    processor = AudioProcessor(str(tmp_path / "data"))
     sections = section_processor.make_sections_from_segments(segments)
     resp = MagicMock(text=reply, prompt_tokens=1, completion_tokens=1,
                      cached_tokens=0, cost_usd=0.0)
-    with patch("skipcastify.services.audio_processor.llm_utils.call_llm",
+    with patch("skipcastify.services.detectors.llm_utils.call_llm",
                return_value=resp), \
          patch("skipcastify.services.audio_processor.metrics.log_event"):
-        return processor._run_refinement_llm(
+        return LLMDetector().refine_spans(
             spans, sections, str(tmp_path), "ep", "feed"), sections
 
 

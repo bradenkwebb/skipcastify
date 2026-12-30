@@ -23,7 +23,6 @@ from dotenv import load_dotenv
 load_dotenv()
 
 sys.stdout.reconfigure(encoding='utf-8', errors='replace')
-sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 import logging
 
@@ -96,22 +95,10 @@ def main():
                 if rationale:
                     print(f"   {rationale}")
 
-        stage1 = result.get('stage1_spans') or []
-        postprocessed = result.get('postprocessed_spans') or []
-        refined = result.get('refined_spans')
+        if result['found_spans'] != result['ad_spans']:
+            _print_spans("DETECTOR OUTPUT", result['found_spans'])
+        _print_spans("SPANS TO CUT, after clean-up", result['ad_spans'])
 
-        if stage1:
-            _print_spans("STAGE 1 — raw LLM output", stage1)
-        if postprocessed and postprocessed != stage1:
-            _print_spans("POST-PROCESSING — merged + CTA extended", postprocessed)
-        elif postprocessed:
-            print("\n(Post-processing: no changes from stage 1)")
-        if refined is not None:
-            _print_spans("STAGE 2 — LLM boundary refinement", refined)
-
-        if not stage1:
-            _print_spans("PREDICTIONS", result.get('ad_spans') or [])
-        
         print("\nNext steps:")
         print(f"  1. Annotate ads:  python scripts/annotate_ads.py {ep_name}")
         print(f"  2. Evaluate:      python scripts/evaluate_ad_detection.py {ep_name}")

@@ -4,10 +4,13 @@ on:
   pull_request:
     paths:
       - skipcastify/llm_prompts/**
+      - skipcastify/services/detectors.py
       - skipcastify/services/span_postprocess.py
       - skipcastify/services/section_processor.py
       - skipcastify/services/llm_utils.py
       - tests/llm/**
+      # The tuned/held-out list is eval bookkeeping, not a test: don't pay for an LLM run.
+      - '!tests/llm/tuned_episodes.txt'
       - .github/workflows/llm-regression.yml
   workflow_dispatch:
 concurrency:
@@ -25,7 +28,7 @@ jobs:
       OPENAI_MODEL: ${{ vars.OPENAI_MODEL || 'gpt-4o-mini' }}
     steps:
       - uses: actions/checkout@v7
-      - uses: astral-sh/setup-uv@v10.3.3
+      - uses: astral-sh/setup-uv@v10.4.0
         with:
           enable-cache: true
       - run: uv python install

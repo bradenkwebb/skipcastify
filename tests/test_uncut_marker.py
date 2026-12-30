@@ -5,6 +5,7 @@ from unittest.mock import MagicMock, patch
 import pytest
 
 from skipcastify.services.audio_processor import AudioProcessor, Segment
+from skipcastify.services.detectors import LLMDetector
 from skipcastify.services.state_manager import uncut_marker
 
 SEGMENTS = [Segment(start=0, end=5_000, text="hello")]
@@ -21,7 +22,7 @@ def run(tmp_path, cut: bool):
     with patch.object(AudioProcessor, "load_and_validate_audio_file", return_value=audio), \
          patch.object(AudioProcessor, "_export_audio_to_wav"), \
          patch.object(AudioProcessor, "transcribe_with_whisper", return_value=SEGMENTS), \
-         patch.object(AudioProcessor, "_run_section_llm", return_value=[]), \
+         patch.object(LLMDetector, "find_spans", return_value=[]), \
          patch.object(AudioProcessor, "cut_and_stitch_audio", lambda self, a, s: out if cut else a), \
          patch("skipcastify.services.audio_processor._source_bitrate", return_value="128k"), \
          patch("skipcastify.services.audio_processor.metrics.log_event"):

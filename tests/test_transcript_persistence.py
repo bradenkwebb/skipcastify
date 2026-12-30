@@ -10,6 +10,7 @@ import json
 from unittest.mock import MagicMock, patch
 
 from skipcastify.services.audio_processor import AudioProcessor, Segment
+from skipcastify.services.detectors import LLMDetector
 from skipcastify.services.transcript_cache import TranscriptCache
 
 
@@ -75,7 +76,7 @@ def _run_process_with_mocks(tmp_path, segments, llm_spans):
     with patch.object(AudioProcessor, "load_and_validate_audio_file", return_value=audio), \
          patch.object(AudioProcessor, "_export_audio_to_wav"), \
          patch.object(AudioProcessor, "transcribe_with_whisper", return_value=segments), \
-         patch.object(AudioProcessor, "_run_section_llm", return_value=llm_spans), \
+         patch.object(LLMDetector, "find_spans", return_value=llm_spans), \
          patch.object(AudioProcessor, "cut_and_stitch_audio", return_value=processed), \
          patch("skipcastify.services.audio_processor._source_bitrate", return_value="128k"), \
          patch("skipcastify.services.audio_processor.metrics.log_event"):
@@ -120,7 +121,7 @@ def test_process_reuses_cached_transcript(tmp_path):
     with patch.object(AudioProcessor, "load_and_validate_audio_file", return_value=audio), \
          patch.object(AudioProcessor, "_export_audio_to_wav"), \
          patch.object(AudioProcessor, "transcribe_with_whisper") as mock_transcribe, \
-         patch.object(AudioProcessor, "_run_section_llm", return_value=[]), \
+         patch.object(LLMDetector, "find_spans", return_value=[]), \
          patch.object(AudioProcessor, "cut_and_stitch_audio", return_value=processed), \
          patch("skipcastify.services.audio_processor._source_bitrate", return_value="128k"), \
          patch("skipcastify.services.audio_processor.metrics.log_event"):
@@ -155,7 +156,7 @@ def test_process_reruns_when_audio_changed(tmp_path):
          patch.object(AudioProcessor, "_export_audio_to_wav"), \
          patch.object(AudioProcessor, "transcribe_with_whisper",
                       return_value=[Segment(start=0, end=4000, text="from download B")]) as mock_transcribe, \
-         patch.object(AudioProcessor, "_run_section_llm", return_value=[]), \
+         patch.object(LLMDetector, "find_spans", return_value=[]), \
          patch.object(AudioProcessor, "cut_and_stitch_audio", return_value=processed), \
          patch("skipcastify.services.audio_processor._source_bitrate", return_value="128k"), \
          patch("skipcastify.services.audio_processor.metrics.log_event"):
