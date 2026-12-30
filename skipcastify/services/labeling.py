@@ -176,6 +176,18 @@ def has_labels(data_dir, name: str) -> bool:
     return label_path(data_dir, name).exists() or bool(_draft_paths(data_dir, name))
 
 
+def training_labels(data_dir, name: str) -> dict | None:
+    """The labels to learn from, as {source, spans, audio_sha256}: yours once reviewed, else the newest draft.
+
+    Never the pipeline's own cuts. The hash is None for labels saved before hashes were recorded.
+    """
+    labels = _read_labels(data_dir, name) or {}
+    if labels.get("reviewed"):
+        return {"source": "reviewed", "spans": clean_spans(labels["spans"]), "audio_sha256": labels.get("audio_sha256")}
+    draft = _newest_draft(data_dir, name)
+    return draft and {"source": draft["run"], "spans": draft["spans"], "audio_sha256": draft["audio_sha256"]}
+
+
 def save_draft(data_dir, name: str, run: str, spans: list[dict], audio_sha256: str, **about) -> Path:
     """Write an agent's answer, in seconds, as a draft. `about` says how it was made."""
     if not valid_name(run) or not valid_name(name):

@@ -244,6 +244,20 @@ def test_draft_of_other_audio_or_broken_is_not_offered(data):
     assert load(c)['draft']['run'] == 'claude-2026-12-22'
 
 
+def test_training_labels_prefer_reviewed_then_the_newest_matching_draft(data):
+    c, tmp = data
+    (tmp / 'transcripts' / f'{EP}_transcript.sha256').write_text('aaa')
+    assert labeling.training_labels(tmp, EP) is None  # the pipeline's own cuts are never used
+    write_draft(tmp, audio_sha256='aaa')
+    write_draft(tmp, run='other-audio', created='2026-12-24T00:00:00+00:00', audio_sha256='bbb')
+    draft = {'source': 'claude-2026-12-22', 'spans': AD, 'audio_sha256': 'aaa'}
+    assert labeling.training_labels(tmp, EP) == draft
+    put(c, [], reviewed=False)
+    assert labeling.training_labels(tmp, EP) == draft
+    put(c, [], reviewed=True)
+    assert labeling.training_labels(tmp, EP) == {'source': 'reviewed', 'spans': [], 'audio_sha256': 'aaa'}
+
+
 ANSWER = {'label': 'ad', 'start': 0.0, 'end': 9.0004, 'start_how': 'file', 'end_how': 'join', 'what': 'Acme', 'note': ''}
 
 
