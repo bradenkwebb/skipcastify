@@ -171,21 +171,64 @@ def _audio_sha256(data_dir, name: str) -> str | None:
         return None
 
 
+def has_labels(data_dir, name: str) -> bool:
+    """Whether anyone, person or agent, has labeled this episode."""
+    return label_path(data_dir, name).exists() or bool(_draft_paths(data_dir, name))
+
+
+def training_labels(data_dir, name: str) -> dict | None:
+    """The labels to learn from, as {source, spans, audio_sha256}: yours once reviewed, else the newest draft.
+
+    Never the pipeline's own cuts. The hash is None for labels saved before hashes were recorded.
+    """
+    labels = _read_labels(data_dir, name) or {}
+    if labels.get("reviewed"):
+        return {"source": "reviewed", "spans": clean_spans(labels["spans"]), "audio_sha256": labels.get("audio_sha256")}
+    draft = _newest_draft(data_dir, name)
+    return draft and {"source": draft["run"], "spans": draft["spans"], "audio_sha256": draft["audio_sha256"]}
+
+
+def save_draft(data_dir, name: str, run: str, spans: list[dict], audio_sha256: str, **about) -> Path:
+    """Write an agent's answer, in seconds, as a draft. `about` says how it was made."""
+    if not valid_name(run) or not valid_name(name):
+        raise ValueError(f"bad run or episode name: {run!r}, {name!r}")
+    timed = [{**s, "start_ms": round(s["start"] * 1000), "end_ms": round(s["end"] * 1000)} for s in spans]
+    clean_spans(timed)
+    doc = {
+        "episode_name": name,
+        "version": FORMAT_VERSION,
+        "method": "llm_agent",
+        "created": datetime.now(UTC).isoformat(timespec="seconds"),
+        **about,
+        "audio_sha256": audio_sha256,
+        "spans": [{"start_ms": s["start_ms"], "end_ms": s["end_ms"], "label": s["label"],
+                   "edges": [s["start_how"], s["end_how"]], "what": s["what"], "note": s["note"]} for s in timed],
+    }
+    path = Path(data_dir) / "labels" / "drafts" / run / f"{name}_labels.json"
+    _write_json(path, doc)
+    return path
+
+
 def latest_draft(data_dir, name: str) -> dict | None:
     """Newest draft timed to the current audio, as {run, spans}."""
+    draft = _newest_draft(data_dir, name)
+    return draft and {"run": draft["run"], "spans": draft["spans"]}
+
+
+def _newest_draft(data_dir, name: str) -> dict | None:
     audio, found = _audio_sha256(data_dir, name), []
     for run, path in _draft_paths(data_dir, name).items():
         try:
             doc = json.loads(path.read_text(encoding="utf-8"))
             if audio and doc.get("audio_sha256") != audio:
                 continue
-            found.append((doc["created"], run, clean_spans(doc["spans"])))
+            found.append((doc["created"], run, clean_spans(doc["spans"]), doc.get("audio_sha256")))
         except (OSError, ValueError, KeyError, AttributeError):
             logger.warning("Skipping unreadable draft %s", path)
     if not found:
         return None
-    _, run, spans = max(found, key=lambda d: d[:2])
-    return {"run": run, "spans": spans}
+    _, run, spans, sha256 = max(found, key=lambda d: d[:2])
+    return {"run": run, "spans": spans, "audio_sha256": sha256}
 
 
 def _fill_blanks(segments: list[dict], end_ms: int) -> list[dict]:
@@ -288,10 +331,13 @@ def save_labels(data_dir, name: str, spans, reviewed: bool, started_from=KEEP) -
         **({"audio_sha256": audio} if audio else {}),
         "spans": clean_spans(spans),
     }
-    path = label_path(data_dir, name)
+    _write_json(label_path(data_dir, name), doc)
+    return doc
+
+
+def _write_json(path: Path, doc: dict) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     tmp = path.with_suffix(".json.tmp")
     with open(tmp, "w", encoding="utf-8") as f:
         json.dump(doc, f, indent=2, ensure_ascii=False)
     os.replace(tmp, path)
-    return doc
