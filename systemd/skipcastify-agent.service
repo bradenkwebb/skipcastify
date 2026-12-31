@@ -1,0 +1,16 @@
+[Unit]
+Description=Skipcastify agent that labels ads
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+User=bwebb
+WorkingDirectory=/home/bwebb/skipcastify
+EnvironmentFile=/home/bwebb/skipcastify/.env
+# Where the claude command is installed.
+Environment=PATH=/home/bwebb/.local/bin:/usr/local/bin:/usr/bin:/bin
+ExecStart=/home/bwebb/skipcastify/.venv/bin/python -m skipcastify.ad_agent.worker
+Nice=10
+CPUWeight=50
+TimeoutStartSec=12h

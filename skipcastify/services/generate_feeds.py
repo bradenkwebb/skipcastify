@@ -1,11 +1,13 @@
 import logging
 import os
 from datetime import UTC, datetime
+from pathlib import Path
 
 import feedparser
 from feedgen.feed import FeedGenerator
 from mutagen.mp3 import MP3
 
+from skipcastify.ad_agent.requests import Requests
 from skipcastify.services import episode_files
 from skipcastify.services.artwork_processor import process_artwork
 from skipcastify.utils.utils import slugify
@@ -46,11 +48,14 @@ class FeedManager:
         Returns ``(audio_url, length, local_path)``, where local_path is the
         file to read an accurate duration from or None when the episode isn't
         held locally. Returning ``None`` instead of a tuple withholds the entry
-        from the feed entirely — the base manager never does that, but
-        R2FeedManager uses it to keep unprocessed episodes out of the feed.
+        from the feed entirely: here while the agent is still labeling the
+        episode, and in R2FeedManager for any unprocessed episode.
         """
         local_path = self._local_episode_path(slug, ep_filename)
         if local_path:
+            unprocessed = Path(local_path).parent.parent.name == 'raw'
+            if unprocessed and Requests(self.data_dir).waiting(Path(ep_filename).stem):
+                return None
             audio_url = f"{self.server_base_url}/episodes/{self.episode_token}/{slug}/{ep_filename}"
             return audio_url, str(os.path.getsize(local_path)), local_path
         audio_url, length = self._original_audio_url(entry)

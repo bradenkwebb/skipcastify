@@ -105,6 +105,10 @@ All runtime config lives in `.env` (never committed):
 | `CPU_TEMP_THRESHOLD` | Wait for the CPU to drop below this °C before transcribing (default: 72) |
 | `EPISODE_COOLDOWN_S` | Pause between episodes in one run, to let the box cool (default: 120) |
 | `TWO_STAGE_LLM` | Set `true` to run a second LLM pass refining the spans (default: `false`) |
+| `AD_DETECTORS` | Which detectors to try, in order: `agent`, `llm`, `heuristic` (default: `llm,heuristic`) |
+| `AGENT_TRIAL` | Set `true` to have the agent label each new episode after it is cut, without affecting it (default: `false`) |
+| `AGENT_WAIT_MIN` | Minutes an episode waits for the agent before the next detector takes over (default: 120) |
+| `AGENT_WORK_DIR` | Where agent sessions run; must be outside the repo (default: `~/.local/share/skipcastify-agent`) |
 | `NTFY_TOPIC` | ntfy topic for alerts; unset makes alerting a no-op |
 | `OVERCAST_PING` | Ping Overcast when a published feed changes (default: `true`) |
 
@@ -196,6 +200,29 @@ journalctl -u skipcastify-pipeline.service -n 50
 The timer is deliberately **not** `Persistent`: after the box has been asleep
 the next scheduled run is wanted, not an immediate catch-up burst of
 transcription. Cron is not used — run one or the other, never both.
+
+### Labeling with an agent
+
+The `agent` detector has a Claude Code session read the transcript and listen to the edges of each ad. It takes
+10-20 minutes per episode, so it runs from its own timer and the pipeline never waits on it:
+
+1. The pipeline transcribes an episode, leaves a request in `data/agent_requests/` and moves on.
+2. `skipcastify-agent.timer` labels waiting episodes one at a time and saves each answer as a draft.
+3. The next pipeline run finds the draft and cuts the episode. After `AGENT_WAIT_MIN`, or two failed tries, the next
+   detector in `AD_DETECTORS` takes over.
+
+If the agent would cut over 25% of an episode, or over 5 minutes in one go, a second session labels it too and only
+what both would cut is removed.
+
+It needs `claude` installed and logged in for the service's user:
+
+```bash
+sudo cp systemd/skipcastify-agent.service systemd/skipcastify-agent.timer /etc/systemd/system/
+sudo systemctl enable --now skipcastify-agent.timer
+```
+
+Start with `AGENT_TRIAL=true`: the usual detectors still make every cut, and the agent's drafts can be compared with
+them. To let it decide the cuts, set `AD_DETECTORS=agent,llm,heuristic`.
 
 ### Preview a single episode
 

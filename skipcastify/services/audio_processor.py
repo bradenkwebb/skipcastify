@@ -8,6 +8,7 @@ import numpy as np
 from faster_whisper import WhisperModel, decode_audio
 from pydub import AudioSegment
 
+from skipcastify.ad_agent.requests import Requests
 from skipcastify.models.content import ContentType
 from skipcastify.services import detectors, metrics
 from skipcastify.services.segment_classifier import SegmentClassifier
@@ -66,6 +67,7 @@ class Segment:
 class AudioProcessor:
     def __init__(self, data_dir: str) -> None:
         self.data_dir = data_dir
+        self.detectors = detectors.configured(data_dir)
 
     def load_and_validate_audio_file(self, file_path: str) -> AudioSegment:
         """
@@ -302,7 +304,7 @@ class AudioProcessor:
 
             detection = detectors.detect(detectors.Episode(
                 name=episode_name, segments=segments, audio_path=episode_file_path,
-                transcripts_dir=transcripts_dir, feed_slug=feed_slug))
+                transcripts_dir=transcripts_dir, feed_slug=feed_slug), self.detectors)
             aggregated_segments = SegmentClassifier().aggregate_segments(
                 detectors.classify_against_spans(segments, detection.spans))
 
@@ -359,9 +361,14 @@ class AudioProcessor:
                 aggregated_segments
             )
             
+            self._ask_agent_for_comparison(episode_name, episode_file_path)
+
             # TODO: Update state_manager with processing status
             logger.info(f"Episode processing complete: {episode_file_path}")
             
+        except detectors.StillWaiting:
+            metrics.log_event("agent_asked", feed_slug=feed_slug, episode_name=episode_name)
+            raise
         except (FileNotFoundError, ValueError) as e:
             logger.error(f"Skipping invalid audio file: {episode_file_path} - {e}")
             return
@@ -369,6 +376,16 @@ class AudioProcessor:
             logger.error(f"Error processing episode: {episode_file_path} - {e}", exc_info=True)
             raise
     
+    def _ask_agent_for_comparison(self, episode_name: str, episode_file_path: str) -> None:
+        """In a trial the agent labels what was just cut, and its answer changes nothing."""
+        if os.environ.get("AGENT_TRIAL", "false").lower() != "true":
+            return
+        try:
+            if audio := TranscriptCache.hash_file(episode_file_path):
+                Requests(self.data_dir).ask(episode_name, episode_file_path, audio)
+        except OSError as e:
+            logger.warning(f"Could not ask the agent about {episode_name}: {e}")
+
     def _save_classification_log(self, log_path: str, aggregated_segments: list) -> None:
         """Save segment classification results to a text file for debugging."""
         try:

@@ -53,6 +53,14 @@ class Workspace:
     def box(self, name: str) -> Path:
         return self.root / "box" / name
 
+    def duration(self, name: str) -> float:
+        return json.loads((self.reading(name) / reading.FACTS).read_text())["duration"]
+
+    def clear(self, name: str) -> None:
+        """Remove an episode's files, except its log."""
+        shutil.rmtree(self.reading(name), ignore_errors=True)
+        shutil.rmtree(self.box(name), ignore_errors=True)
+
     def log(self, name: str) -> Path:
         return self.root / "logs" / f"{name}.jsonl"
 

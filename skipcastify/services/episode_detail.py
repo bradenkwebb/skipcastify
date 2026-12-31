@@ -13,12 +13,15 @@ from skipcastify.services.llm_utils import parse_json_array_from_text
 def _runs(events: list[dict]) -> list[dict]:
     """One row per processing attempt (episode_start onward), newest first."""
     runs: list[dict] = []
+    waiting = False
     for ev in events:
         kind = ev.get("event")
-        if kind == "episode_start" or not runs:
+        # Once the agent has answered, the episode starts over; that is still the same attempt.
+        if (kind == "episode_start" and not waiting) or not runs:
             runs.append({"started": ev.get("ts"), "completed": None, "llm_calls": 0, "cost_usd": 0.0,
                          "prompt_tokens": 0, "transcribe_s": None, "whisper_model": None})
         run = runs[-1]
+        waiting = kind == "agent_asked" or (waiting and kind == "agent_failed")
         if kind in ("llm_section", "llm_refinement"):
             run["llm_calls"] += 1
             run["cost_usd"] += ev.get("cost_usd") or 0
