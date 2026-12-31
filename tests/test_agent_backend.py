@@ -11,7 +11,7 @@ from skipcastify.ad_agent import session, worker
 from skipcastify.ad_agent.detector import AgentDetector
 from skipcastify.ad_agent.requests import MAX_TRIES, Requests
 from skipcastify.services import detectors, labeling
-from skipcastify.services.audio_processor import AudioProcessor
+from skipcastify.services.audio_processor import AudioProcessor, Segment
 from skipcastify.services.detectors import StillWaiting
 from skipcastify.services.episode_detail import _runs
 from skipcastify.services.generate_feeds import FeedManager
@@ -99,6 +99,17 @@ def test_detect_does_not_mistake_waiting_for_a_failure(data):
     episode = detectors.Episode(EP, [], str(raw(data)), str(data), "show")
     with pytest.raises(StillWaiting):
         detectors.detect(episode, (AgentDetector(data), detectors.HeuristicDetector()))
+
+
+@pytest.mark.parametrize("removed_ms, cuts", [(400_000, [(0, 400_000)]), (1_000_000, [])])
+def test_an_episode_that_is_mostly_a_pitch_is_left_whole(data, monkeypatch, removed_ms, cuts):
+    """Hermitix "Introducing the Hermitage" is a 19-minute pitch, and the agent rightly labels all of it."""
+    found = [{"label": "self_promo", "start_ms": 0, "end_ms": removed_ms}]
+    agent = AgentDetector(data)
+    monkeypatch.setattr(agent, "find", lambda episode: found)
+    episode = detectors.Episode(EP, [Segment(0, 1_000_000, "Join.")], str(raw(data)), str(data), "show")
+    result = detectors.detect(episode, [agent])
+    assert (result.found, result.cuts) == (found, cuts)
 
 
 def test_the_order_comes_from_the_settings(data, monkeypatch):
